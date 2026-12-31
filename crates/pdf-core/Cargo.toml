@@ -1,0 +1,12 @@
+[package]
+name = "pdf-core"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+anyhow = "1.0.105"
+image = { version = "0.25.10", default-features = false, features = ["png", "jpeg"] }
+lopdf = "0.48.0"
+# Cuts the characters a text box uses out of an installed font, so they can be embedded.
+subsetter = { version = "0.2.6", default-features = false }
+ttf-parser = "0.25.1"

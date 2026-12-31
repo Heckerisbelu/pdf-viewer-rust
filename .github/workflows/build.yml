@@ -1,0 +1,41 @@
+name: Build
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: ./scripts/fetch-pdfium.ps1
+      - run: cargo test --workspace --locked
+      - run: ./scripts/build-windows.ps1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PDFViewer-windows-x64
+          path: dist/windows/PDFViewer-windows-x64.zip
+          if-no-files-found: error
+
+  mac:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: bash scripts/fetch-pdfium.sh
+      - run: cargo test --workspace --locked
+      - run: python3 scripts/make-licenses.py --check
+      - run: bash scripts/build-mac.sh --universal
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PDFViewer-mac-universal
+          path: dist/mac/PDFViewer-mac-universal.zip
+          if-no-files-found: error

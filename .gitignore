@@ -1,0 +1,8 @@
+/target
+/dist
+/vendor/pdfium
+# Left behind if a save is interrupted
+*.tmp
+__pycache__/
+.DS_Store
+Thumbs.db

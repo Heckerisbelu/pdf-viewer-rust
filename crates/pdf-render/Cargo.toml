@@ -1,0 +1,13 @@
+[package]
+name = "pdf-render"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+anyhow = "1.0.105"
+pdf-core = { path = "../pdf-core" }
+# Newest API this crate knows (8179); the vendored PDFium is build 8244, which still has all of it.
+pdfium-render = { version = "0.9.8", default-features = false, features = ["pdfium_latest"] }
+
+[dev-dependencies]
+lopdf = "0.48.0"
