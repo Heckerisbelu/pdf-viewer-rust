@@ -47,6 +47,7 @@ pub enum Action {
     Save,
     SaveAs,
     SaveFlattened,
+    Print,
     Edit(Edit),
     Undo,
     Redo,
@@ -180,6 +181,8 @@ pub struct App {
     pub signature: Option<Stamp>,
     pub image: Option<Stamp>,
     pub import: Option<Import>,
+    /// A document on its way to the printer.
+    pub printing: Option<crate::printing::Printing>,
     pub toasts: Vec<Toast>,
     pub focus_search: bool,
     pub shot: Option<Shot>,
@@ -212,6 +215,7 @@ impl App {
             signature: None,
             image: None,
             import: None,
+            printing: None,
             toasts: vec![],
             focus_search: false,
             shot: None,
@@ -246,6 +250,7 @@ impl App {
         let ctx = ui.ctx().clone();
         self.receive(&ctx);
         self.poll_import(&ctx);
+        self.poll_printing(&ctx);
         self.shortcuts(&ctx);
 
         crate::bars::top(self, ui);
@@ -461,6 +466,7 @@ impl App {
             on(cmd(Key::N), Action::Leave(Next::New));
             on(cmd(Key::W), Action::Leave(Next::Close));
             on(cmd(Key::F), Action::Find);
+            on(cmd(Key::P), Action::Print);
             if !typing {
                 on(cmd_shift(Key::Z), Action::Redo);
                 on(cmd(Key::Z), Action::Undo);
@@ -601,6 +607,7 @@ impl App {
             Action::Save => self.save(ctx, frame, SaveKind::Save, None),
             Action::SaveAs => self.save(ctx, frame, SaveKind::SaveAs, None),
             Action::SaveFlattened => self.save(ctx, frame, SaveKind::Flattened, None),
+            Action::Print => self.print(ctx, frame),
             Action::Edit(e) => {
                 // Text still being typed belongs to a page that the edit may move or remove.
                 let typing = self.doc.as_ref().and_then(|d| d.field.as_ref()).is_some_and(|f| f.is_text);
@@ -1062,6 +1069,7 @@ impl App {
             std::process::exit(1);
         }
         let ready = self.import.is_none()
+            && self.printing.is_none()
             && self.doc.as_ref().is_none_or(|d| {
                 d.pending_page.is_empty()
                     && d.pending_thumb.is_empty()
@@ -1142,6 +1150,7 @@ impl App {
                 "signed" => self.dialog = Some(Dialog::Signed(None)),
                 "changed" => self.dialog = Some(Dialog::Changed(None)),
                 "link" => self.dialog = Some(Dialog::OpenLink("https://example.com/a/page?with=details".into())),
+                "print" => self.actions.push(Action::Print),
                 "encrypted" => self.dialog = Some(Dialog::Encrypted { kind: SaveKind::Save, next: None }),
                 "keys" => self.dialog = Some(Dialog::Shortcuts),
                 "combine" => {

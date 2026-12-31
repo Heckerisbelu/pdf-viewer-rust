@@ -16,6 +16,7 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
 const FPDF_ANNOT: c_int = 0x01;
 const FPDF_REVERSE_BYTE_ORDER: c_int = 0x10;
+const FPDF_PRINTING: c_int = 0x800;
 const FPDFBITMAP_BGRX: c_int = 3;
 const FPDF_NO_INCREMENTAL: u32 = 1 << 1;
 const FPDF_REMOVE_SECURITY: u32 = 1 << 2;
@@ -26,6 +27,8 @@ const RENDER_DONE: c_int = 2;
 const PDFACTION_GOTO: c_ulong = 1;
 /// "Modify contents" bit of the PDF permission flags.
 const PERMISSION_MODIFY: c_ulong = 1 << 3;
+/// "Print" bit of the same flags.
+const PERMISSION_PRINT: c_ulong = 1 << 2;
 
 /// GPUs commonly limit textures to this many pixels a side.
 const MAX_BITMAP_SIDE: f32 = 8192.0;
@@ -88,6 +91,16 @@ pub struct Document {
     _bytes: Arc<Vec<u8>>,
 }
 
+/// What to draw of a page, and how.
+struct Drawing {
+    /// Size of the whole page in pixels, after turning it.
+    full: (usize, usize),
+    area: Area,
+    /// Quarter turns clockwise.
+    turns: c_int,
+    flags: c_int,
+}
+
 pub struct Bitmap {
     /// The part of the page that was drawn.
     pub area: Area,
@@ -139,6 +152,11 @@ impl Pdfium {
     /// Whether the password used gives permission to change the document.
     pub fn may_modify(&self, doc: &Document) -> bool {
         unsafe { self.api.FPDF_GetDocPermissions(doc.handle) & PERMISSION_MODIFY != 0 }
+    }
+
+    /// Whether the password used gives permission to print the document.
+    pub fn may_print(&self, doc: &Document) -> bool {
+        unsafe { self.api.FPDF_GetDocPermissions(doc.handle) & PERMISSION_PRINT != 0 }
     }
 
     pub fn save_without_security(&self, doc: &Document) -> Result<Vec<u8>> {
@@ -202,14 +220,8 @@ impl Pdfium {
         part: Option<Area>,
         abort: &AtomicBool,
     ) -> Result<Option<Bitmap>> {
-        unsafe extern "C" fn need_to_pause(this: *mut raw::IFSDK_PAUSE) -> c_int {
-            // SAFETY: `user` points at the `abort` flag, alive for the whole render.
-            unsafe { (*(*this).user.cast::<AtomicBool>()).load(Ordering::Relaxed) as c_int }
-        }
         self.with_page(doc, page, |handle| {
             let (w, h) = self.page_geom(handle)?.view_size();
-            // PDFium draws the whole page at `full` size, moved so that the wanted part
-            // falls on the bitmap.
             let (full, area) = match part {
                 None => {
                     let (width, height) = bitmap_size(w, h, scale);
@@ -220,54 +232,95 @@ impl Pdfium {
                     (full, clip_area(part, full).context("there is nothing to draw at this zoom level")?)
                 }
             };
-            let Area { width, height, .. } = area;
-            let (full_w, full_h) = (full.0 as c_int, full.1 as c_int);
-            let (left, top) = (-(area.x as c_int), -(area.y as c_int));
-            let mut rgba = vec![0xFFu8; width * height * 4];
-            let (wi, hi) = (width as c_int, height as c_int);
-            // SAFETY: the buffer is exactly `height` rows of `width * 4` bytes and
-            // is not touched until the bitmap is destroyed.
-            let bitmap = unsafe {
-                self.api.FPDFBitmap_CreateEx(wi, hi, FPDFBITMAP_BGRX, rgba.as_mut_ptr().cast(), wi * 4)
-            };
-            if bitmap.is_null() {
-                bail!("not enough memory to draw the page");
-            }
             let flags = FPDF_ANNOT | FPDF_REVERSE_BYTE_ORDER;
-            let mut pause = raw::IFSDK_PAUSE {
-                version: 1,
-                NeedToPauseNow: Some(need_to_pause),
-                user: std::ptr::from_ref(abort).cast_mut().cast(),
-            };
-            let status = unsafe {
-                if !doc.form.is_null() {
-                    self.api.FORM_OnAfterLoadPage(handle, doc.form);
-                }
-                let mut status =
-                    self.api.FPDF_RenderPageBitmap_Start(bitmap, handle, left, top, full_w, full_h, 0, flags, &mut pause);
-                while status == RENDER_TO_BE_CONTINUED && !abort.load(Ordering::Relaxed) {
-                    status = self.api.FPDF_RenderPage_Continue(handle, &mut pause);
-                }
-                self.api.FPDF_RenderPage_Close(handle);
-                if !doc.form.is_null() {
-                    if status == RENDER_DONE {
-                        self.api.FPDF_FFLDraw(doc.form, bitmap, handle, left, top, full_w, full_h, 0, flags);
-                    }
-                    self.api.FORM_OnBeforeClosePage(handle, doc.form);
-                }
-                self.api.FPDFBitmap_Destroy(bitmap);
-                status
-            };
-            match status {
-                RENDER_DONE => {
-                    // The fourth byte is unused by PDFium's RGBx format.
-                    rgba.iter_mut().skip(3).step_by(4).for_each(|a| *a = 0xFF);
-                    Ok(Some(Bitmap { area, rgba }))
-                }
-                RENDER_TO_BE_CONTINUED => Ok(None),
-                _ => Err(anyhow!("the page could not be drawn")),
-            }
+            let rgba = self.draw(doc, handle, &Drawing { full, area, turns: 0, flags }, abort)?;
+            Ok(rgba.map(|rgba| Bitmap { area, rgba }))
         })
+    }
+
+    /// Size of a page in points, as it is displayed.
+    pub fn page_size(&self, doc: &Document, page: usize) -> Result<(f32, f32)> {
+        self.with_page(doc, page, |handle| Ok(self.page_geom(handle)?.view_size()))
+    }
+
+    /// Part of a page for paper, in BGRX order: only what the document wants printed.
+    /// `full` is the size of the whole page after an optional quarter turn.
+    pub fn render_print(
+        &self,
+        doc: &Document,
+        page: usize,
+        full: (usize, usize),
+        turned: bool,
+        area: Area,
+    ) -> Result<Vec<u8>> {
+        self.with_page(doc, page, |handle| {
+            let area = clip_area(area, full).context("there is nothing to print")?;
+            let what = Drawing { full, area, turns: turned.into(), flags: FPDF_ANNOT | FPDF_PRINTING };
+            self.draw(doc, handle, &what, &AtomicBool::new(false))?.context("the page could not be drawn")
+        })
+    }
+
+    /// Four bytes per pixel, on white. `None` if `abort` became true while drawing.
+    fn draw(
+        &self,
+        doc: &Document,
+        handle: raw::FPDF_PAGE,
+        what: &Drawing,
+        abort: &AtomicBool,
+    ) -> Result<Option<Vec<u8>>> {
+        unsafe extern "C" fn need_to_pause(this: *mut raw::IFSDK_PAUSE) -> c_int {
+            // SAFETY: `user` points at the `abort` flag, alive for the whole render.
+            unsafe { (*(*this).user.cast::<AtomicBool>()).load(Ordering::Relaxed) as c_int }
+        }
+        let &Drawing { full, area, turns, flags } = what;
+        let Area { width, height, .. } = area;
+        // PDFium draws the whole page at `full` size, moved so that the wanted part
+        // falls on the bitmap.
+        let (full_w, full_h) = (full.0 as c_int, full.1 as c_int);
+        let (left, top) = (-(area.x as c_int), -(area.y as c_int));
+        let mut pixels = vec![0xFFu8; width * height * 4];
+        let (wi, hi) = (width as c_int, height as c_int);
+        // SAFETY: the buffer is exactly `height` rows of `width * 4` bytes and
+        // is not touched until the bitmap is destroyed.
+        let bitmap = unsafe {
+            self.api.FPDFBitmap_CreateEx(wi, hi, FPDFBITMAP_BGRX, pixels.as_mut_ptr().cast(), wi * 4)
+        };
+        if bitmap.is_null() {
+            bail!("not enough memory to draw the page");
+        }
+        let mut pause = raw::IFSDK_PAUSE {
+            version: 1,
+            NeedToPauseNow: Some(need_to_pause),
+            user: std::ptr::from_ref(abort).cast_mut().cast(),
+        };
+        let status = unsafe {
+            if !doc.form.is_null() {
+                self.api.FORM_OnAfterLoadPage(handle, doc.form);
+            }
+            let mut status =
+                self.api.FPDF_RenderPageBitmap_Start(bitmap, handle, left, top, full_w, full_h, turns, flags, &mut pause);
+            while status == RENDER_TO_BE_CONTINUED && !abort.load(Ordering::Relaxed) {
+                status = self.api.FPDF_RenderPage_Continue(handle, &mut pause);
+            }
+            self.api.FPDF_RenderPage_Close(handle);
+            if !doc.form.is_null() {
+                if status == RENDER_DONE {
+                    self.api.FPDF_FFLDraw(doc.form, bitmap, handle, left, top, full_w, full_h, turns, flags);
+                }
+                self.api.FORM_OnBeforeClosePage(handle, doc.form);
+            }
+            self.api.FPDFBitmap_Destroy(bitmap);
+            status
+        };
+        match status {
+            RENDER_DONE => {
+                // The fourth byte is unused by PDFium's RGBx format.
+                pixels.iter_mut().skip(3).step_by(4).for_each(|a| *a = 0xFF);
+                Ok(Some(pixels))
+            }
+            RENDER_TO_BE_CONTINUED => Ok(None),
+            _ => Err(anyhow!("the page could not be drawn")),
+        }
     }
 
     pub fn page_text(&self, doc: &Document, page: usize) -> Result<PageText> {

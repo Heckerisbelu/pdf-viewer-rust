@@ -29,6 +29,8 @@ pub struct Normalized {
     pub was_encrypted: bool,
     /// The author's settings do not allow changes with the password that was used.
     pub changes_restricted: bool,
+    /// Nor do they allow printing.
+    pub printing_restricted: bool,
 }
 
 /// Turns any openable file into unencrypted bytes `pdf_core::Editor::open` accepts.
@@ -36,7 +38,7 @@ pub struct Normalized {
 pub fn normalize(bytes: Vec<u8>, password: Option<&str>) -> Result<Normalized, OpenError> {
     let damaged = |e: anyhow::Error| OpenError::Damaged(e.to_string());
     let bytes = Arc::new(bytes);
-    let (rewritten, was_encrypted, changes_restricted) = {
+    let (rewritten, was_encrypted, changes_restricted, printing_restricted) = {
         let pdfium = lib_pdfium::lock().map_err(damaged)?;
         let doc = pdfium.open(bytes.clone(), password, false).map_err(|e| match e {
             LoadError::Password if password.is_none_or(str::is_empty) => OpenError::PasswordRequired,
@@ -45,6 +47,7 @@ pub fn normalize(bytes: Vec<u8>, password: Option<&str>) -> Result<Normalized, O
         })?;
         let encrypted = pdfium.is_encrypted(&doc);
         let restricted = encrypted && !pdfium.may_modify(&doc);
+        let no_printing = encrypted && !pdfium.may_print(&doc);
         let rewritten = if pdfium.page_count(&doc) == 0 {
             Err(OpenError::Damaged("it has no pages".into()))
         } else if let Some(editor) = parse(&bytes).filter(|_| !encrypted) {
@@ -53,7 +56,7 @@ pub fn normalize(bytes: Vec<u8>, password: Option<&str>) -> Result<Normalized, O
             pdfium.save_without_security(&doc).map(Ok).map_err(damaged)
         };
         pdfium.close(doc);
-        (rewritten?, encrypted, restricted)
+        (rewritten?, encrypted, restricted, no_printing)
     };
     let (bytes, editor) = match rewritten {
         // PDFium has let go of the buffer, so this never copies.
@@ -63,7 +66,7 @@ pub fn normalize(bytes: Vec<u8>, password: Option<&str>) -> Result<Normalized, O
             None => return Err(OpenError::Damaged("its structure could not be repaired".into())),
         },
     };
-    Ok(Normalized { bytes, editor, was_encrypted, changes_restricted })
+    Ok(Normalized { bytes, editor, was_encrypted, changes_restricted, printing_restricted })
 }
 
 /// A parser panic on a malformed file counts as a refusal.

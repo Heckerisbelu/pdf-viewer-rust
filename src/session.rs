@@ -11,6 +11,8 @@ const MAX_UNDO_BYTES: usize = 512 * 1024 * 1024;
 
 pub const READ_ONLY: &str = "The author of this document does not allow changes. You can read, search and copy it. To edit it, open it with its owner password.";
 
+pub const NO_PRINTING: &str = "The author of this document does not allow printing. To print it, open it with its owner password.";
+
 pub struct Session {
     pub editor: Editor,
     pub path: Option<PathBuf>,
@@ -18,6 +20,8 @@ pub struct Session {
     /// The author does not allow changes. Saving is refused too, since the copy
     /// would lose the protection.
     pub read_only: bool,
+    /// The author does not allow printing.
+    pub no_printing: bool,
     /// Current document bytes, for the renderer.
     pub bytes: Arc<Vec<u8>>,
     /// Unique per document state, across sessions; pass to `Worker::set_document`.
@@ -52,6 +56,7 @@ impl Session {
             path,
             was_encrypted: false,
             read_only: false,
+            no_printing: false,
             saved: Some(bytes.clone()),
             disk,
             bytes,
@@ -70,7 +75,7 @@ impl Session {
     /// A document that has never been saved (combined from others).
     pub fn unsaved(mut editor: Editor) -> Result<Self> {
         let bytes = Arc::new(editor.to_bytes()?);
-        Ok(Self { editor, path: None, was_encrypted: false, read_only: false, bytes, rev: next_rev(), saved: None, disk: None, undo: vec![], redo: vec![] })
+        Ok(Self { editor, path: None, was_encrypted: false, read_only: false, no_printing: false, bytes, rev: next_rev(), saved: None, disk: None, undo: vec![], redo: vec![] })
     }
 
     /// Runs one undoable edit. A failed edit leaves the document as it was.

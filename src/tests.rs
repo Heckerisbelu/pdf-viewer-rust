@@ -514,6 +514,15 @@ fn read_only_documents_cannot_be_changed_or_saved() {
     assert_eq!(r.doc().selected_text().trim(), "Protected");
 }
 
+#[test]
+fn documents_that_may_not_be_printed_are_not() {
+    let mut r = Robot::blank(1);
+    r.doc().session.no_printing = true;
+    r.key(Key::P, Modifiers::COMMAND);
+    assert!(r.sees("does not allow printing"));
+    assert!(r.app.printing.is_none());
+}
+
 /// Two text fields and a check box, written by hand.
 fn form() -> Editor {
     Editor::open(&form_pdf(&[])).unwrap()

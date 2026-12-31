@@ -43,12 +43,19 @@ pub fn title_bar(window: &impl raw_window_handle::HasWindowHandle, dark: bool) {
         fn DwmSetWindowAttribute(window: isize, attribute: u32, value: *const i32, size: u32) -> i32;
     }
     const USE_IMMERSIVE_DARK_MODE: u32 = 20;
-    if let Ok(handle) = window.window_handle()
-        && let raw_window_handle::RawWindowHandle::Win32(w) = handle.as_raw()
-    {
+    if let Some(window) = window_id(window) {
         let value = i32::from(dark);
         // Safety: the handle is that of our open window, the value is a 4 byte BOOL.
-        unsafe { DwmSetWindowAttribute(w.hwnd.get(), USE_IMMERSIVE_DARK_MODE, &value, 4) };
+        unsafe { DwmSetWindowAttribute(window, USE_IMMERSIVE_DARK_MODE, &value, 4) };
+    }
+}
+
+/// The system's handle of our window.
+#[cfg(windows)]
+pub fn window_id(window: &impl raw_window_handle::HasWindowHandle) -> Option<isize> {
+    match window.window_handle().ok()?.as_raw() {
+        raw_window_handle::RawWindowHandle::Win32(w) => Some(w.hwnd.get()),
+        _ => None,
     }
 }
 

@@ -7,7 +7,7 @@ pub enum Icon {
     Select, Hand, Highlight, Underline, Strike, Note, Text, Draw, Rectangle, Ellipse, Line, Arrow, Image, Sign,
     Undo, Redo, ZoomIn, ZoomOut, FitWidth, FitPage, Prev, Next,
     Pages, Bookmarks, Comments, Search,
-    RotateLeft, RotateRight, Delete, AddPage, InsertFile, Extract, Close, Edit,
+    RotateLeft, RotateRight, Delete, AddPage, InsertFile, Extract, Close, Edit, Print,
 }
 
 /// Paints into a 20 x 20 design grid scaled to `rect`.
@@ -163,6 +163,11 @@ pub fn paint(p: &Painter, rect: Rect, icon: Icon, color: Color32) {
             line(&[(8.0, 3.0), (4.5, 3.0), (4.5, 17.0), (14.0, 17.0), (14.0, 14.5)]);
             line(&[(8.5, 9.5), (16.5, 9.5)]);
             line(&[(13.6, 6.5), (16.6, 9.5), (13.6, 12.5)]);
+        }
+        Icon::Print => {
+            line(&[(6.0, 7.0), (6.0, 3.0), (14.0, 3.0), (14.0, 7.0)]);
+            line(&[(6.0, 14.0), (3.0, 14.0), (3.0, 7.0), (17.0, 7.0), (17.0, 14.0), (14.0, 14.0)]);
+            boxed(6.0, 11.5, 14.0, 17.0, 0.0);
         }
         Icon::Close => {
             line(&[(5.5, 5.5), (14.5, 14.5)]);

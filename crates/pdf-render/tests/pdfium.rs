@@ -458,8 +458,13 @@ fn author_restrictions_are_noticed() {
     load_library();
     let restricted = encrypted("", Permissions::PRINTABLE);
     let n = normalize(restricted.clone(), None).unwrap();
-    assert!(n.was_encrypted && n.changes_restricted);
+    assert!(n.was_encrypted && n.changes_restricted && !n.printing_restricted);
     assert!(!normalize(restricted, Some("owner")).unwrap().changes_restricted);
+
+    let restricted = encrypted("", Permissions::MODIFIABLE);
+    let n = normalize(restricted.clone(), None).unwrap();
+    assert!(!n.changes_restricted && n.printing_restricted);
+    assert!(!normalize(restricted, Some("owner")).unwrap().printing_restricted);
 }
 
 #[test]

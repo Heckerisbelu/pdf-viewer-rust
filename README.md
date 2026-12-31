@@ -17,6 +17,8 @@ your computer; files are never uploaded.
 - **Pages:** rotate, delete, reorder, insert blank pages, merge in other PDFs,
   and extract pages to a new file.
 - **Flatten:** bake annotations and form fields into the page.
+- **Print** (Ctrl+P, or Cmd+P on a Mac) with the system's print window: all pages, the
+  current page or a range. Pages keep their real size unless the paper is too small.
 - **Undo and redo**, up to 100 steps.
 - **Chinese, Japanese and Korean:** in text boxes, comments, form fields, search and
   file names, typed directly or with an input method. The characters used are embedded
@@ -75,6 +77,7 @@ installed (`cargo test -- --nocapture` shows it).
 | `src/` | The app: window, tools, undo history |
 | `crates/pdf-core/` | Edits the PDF file structure, using `lopdf` |
 | `crates/pdf-render/` | Draws pages, reads text and searches, using PDFium |
+| `crates/pdf-print/` | Prints with the system's print window |
 | `scripts/` | Build scripts, PDFium download, icon generator |
 | `assets/` | App icon, licences of the Rust libraries |
 | `vendor/pdfium/` | Downloaded PDFium (not kept in version control) |
@@ -93,6 +96,8 @@ installed (`cargo test -- --nocapture` shows it).
   left, such as Arabic, Hebrew, Hindi or Thai, or colour emoji. Comments can hold any
   text. Chinese, Japanese and Korean need a font on the computer that allows embedding;
   current Windows and macOS include some.
+- On Windows the print window shows no preview, and pages are printed as pictures at up to
+  300 dots per inch.
 - The Mac version has not been tested on a real Mac yet.
 
 ## Licences

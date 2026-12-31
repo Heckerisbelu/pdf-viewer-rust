@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/pdf-core", "crates/pdf-render"]
+members = ["crates/pdf-core", "crates/pdf-render", "crates/pdf-print"]
 
 [package]
 name = "pdf-viewer-rust"
@@ -20,6 +20,7 @@ sys-locale = "0.3"
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg"] }
 rfd = "0.18.0"
 pdf-core = { path = "crates/pdf-core" }
+pdf-print = { path = "crates/pdf-print" }
 pdf-render = { path = "crates/pdf-render" }
 
 # Same versions as eframe uses; needed to receive files opened from Finder.

@@ -165,6 +165,7 @@ fn main_dialog(app: &mut App, ctx: &Context) {
                     for (k, what) in [
                         (format!("{c}+O, {c}+S, {c}+Shift+S"), "Open, save, save as"),
                         (format!("{c}+Z, {c}+Shift+Z or {c}+Y"), "Undo, redo"),
+                        (format!("{c}+P"), "Print"),
                         (format!("{c}+F, then Enter"), "Find, next match"),
                         (format!("{c}+C"), "Copy selected text"),
                         (format!("{c}+wheel, {c}+Plus, {c}+Minus"), "Zoom"),

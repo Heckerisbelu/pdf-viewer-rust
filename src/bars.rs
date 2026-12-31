@@ -48,6 +48,11 @@ pub fn top(app: &mut App, ui: &mut Ui) {
             let (undo, redo) = app.doc.as_ref().map_or((false, false), |d| {
                 (d.session.can_undo() || d.box_edit.is_some() || d.field.is_some(), d.session.can_redo())
             });
+            let printable = app.doc.as_ref().is_some_and(|d| !d.session.no_printing);
+            if icons::button(ui, Icon::Print, "Print", false, printable).clicked() {
+                app.actions.push(Action::Print);
+            }
+            ui.separator();
             if icons::button(ui, Icon::Undo, "Undo", false, undo).clicked() {
                 app.actions.push(Action::Undo);
             }
@@ -116,6 +121,11 @@ fn menus(app: &mut App, ui: &mut Ui) {
         }
         if item(ui, "Save flattened copy…", None, writable) {
             app.actions.push(Action::SaveFlattened);
+        }
+        ui.separator();
+        let printable = app.doc.as_ref().is_some_and(|d| !d.session.no_printing);
+        if item(ui, "Print…", Some(cmd(Key::P)), printable) {
+            app.actions.push(Action::Print);
         }
         ui.separator();
         if item(ui, "Close", Some(cmd(Key::W)), open) {

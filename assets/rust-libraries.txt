@@ -5523,6 +5523,9 @@ objc2-metal 0.2.2 (MIT)
 objc2-metal 0.3.2 (Zlib OR Apache-2.0 OR MIT)
     Copyright (c) the objc2-metal authors
     https://github.com/madsmtm/objc2
+objc2-pdf-kit 0.3.2 (Zlib OR Apache-2.0 OR MIT)
+    Copyright (c) the objc2-pdf-kit authors
+    https://github.com/madsmtm/objc2
 objc2-quartz-core 0.2.2 (MIT)
     Copyright (c) the objc2-quartz-core authors
     https://github.com/madsmtm/objc2

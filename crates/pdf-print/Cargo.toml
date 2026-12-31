@@ -1,0 +1,29 @@
+[package]
+name = "pdf-print"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+anyhow = "1.0.105"
+
+[target.'cfg(windows)'.dependencies]
+pdf-render = { path = "../pdf-render" }
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation", "Win32_Graphics_Gdi", "Win32_Storage_Xps", "Win32_System_Memory", "Win32_UI_Controls",
+    "Win32_UI_Controls_Dialogs",
+] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSPrintInfo", "NSPrintOperation"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSData", "NSDictionary", "NSString", "NSURL"] }
+objc2-pdf-kit = { version = "0.3", default-features = false, features = ["std", "PDFDocument", "objc2-app-kit"] }
+
+[dev-dependencies]
+pdf-core = { path = "../pdf-core" }
+pdf-render = { path = "../pdf-render" }
+
+# Printing on a Mac has to happen on the main thread, which the usual test runner does not use.
+[[test]]
+name = "to_file"
+harness = false

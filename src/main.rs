@@ -11,6 +11,7 @@ mod logic;
 #[cfg(target_os = "macos")]
 mod mac_open;
 mod panels;
+mod printing;
 mod session;
 mod settings;
 #[cfg(test)]

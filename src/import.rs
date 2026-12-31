@@ -55,6 +55,7 @@ fn load(ctx: &egui::Context, path: PathBuf, password: Option<String>) -> Receive
                     let mut s = Session::opened(n.editor, n.bytes, Some(path), stamp);
                     s.was_encrypted = n.was_encrypted;
                     s.read_only = n.changes_restricted;
+                    s.no_printing = n.printing_restricted;
                     Outcome::Loaded(Box::new(s))
                 }
                 Err(OpenError::PasswordRequired) => Outcome::Password { wrong: false },
@@ -111,7 +112,7 @@ impl Import {
                 Step::Ask
             }
             Ok(Outcome::Loaded(s)) => {
-                if s.read_only && self.purpose != Purpose::Open {
+                if (s.read_only || s.no_printing) && self.purpose != Purpose::Open {
                     let m = "Its author does not allow its pages to be reused.";
                     return Step::Failed(self.file().clone(), m.into());
                 }

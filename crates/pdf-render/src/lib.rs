@@ -3,11 +3,13 @@
 
 mod lib_pdfium;
 mod normalize;
+mod print;
 mod search;
 mod text;
 mod worker;
 
 pub use normalize::{Normalized, OpenError, normalize};
+pub use print::PrintSource;
 pub use search::contains;
 pub use text::{PageText, Selection, TextChar};
 pub use worker::Worker;
