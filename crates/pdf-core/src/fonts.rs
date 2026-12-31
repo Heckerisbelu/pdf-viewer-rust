@@ -69,7 +69,14 @@ impl SystemFont {
         };
         let data = std::fs::read(&path).ok()?;
         let postscript_name = |f: &Face| {
-            f.names().into_iter().filter(|n| n.name_id == name_id::POST_SCRIPT_NAME).find_map(|n| n.to_string())
+            // Some Apple fonts only have names in the old Mac encoding, which `to_string`
+            // leaves out. PostScript names are always ASCII, so the bytes can be used.
+            let mac = |n: &ttf_parser::name::Name| {
+                let ascii = n.platform_id == ttf_parser::PlatformId::Macintosh && n.name.is_ascii();
+                ascii.then(|| String::from_utf8_lossy(n.name).into_owned())
+            };
+            let names = f.names().into_iter().filter(|n| n.name_id == name_id::POST_SCRIPT_NAME);
+            names.clone().find_map(|n| n.to_string()).or_else(|| names.clone().find_map(|n| mac(&n)))
         };
         let count = ttf_parser::fonts_in_collection(&data).unwrap_or(1).min(64);
         let index = (0..count)

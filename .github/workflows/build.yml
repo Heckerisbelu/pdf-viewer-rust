@@ -16,7 +16,7 @@ jobs:
         with:
           persist-credentials: false
       - run: ./scripts/fetch-pdfium.ps1
-      - run: cargo test --workspace --locked
+      - run: cargo test --workspace --locked --no-fail-fast
       - run: ./scripts/build-windows.ps1
       - uses: actions/upload-artifact@v4
         with:
@@ -31,7 +31,7 @@ jobs:
         with:
           persist-credentials: false
       - run: bash scripts/fetch-pdfium.sh
-      - run: cargo test --workspace --locked
+      - run: cargo test --workspace --locked --no-fail-fast
       - run: python3 scripts/make-licenses.py --check
       - run: bash scripts/build-mac.sh --universal
       - uses: actions/upload-artifact@v4
