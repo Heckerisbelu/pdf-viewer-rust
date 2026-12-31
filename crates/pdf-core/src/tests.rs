@@ -974,6 +974,27 @@ fn a_space_after_the_line_stays_after_it() {
     assert_eq!(texts(&reopen(&mut ed), 0), ["Both of them", "Next"]);
 }
 
+#[test]
+fn the_places_of_typed_letters_are_known() {
+    let mut doc = nested();
+    let c = content(&mut doc, "BT /F1 12 Tf 20 250 Td (Both sides) Tj ET BT /F1 12 Tf 0 1 -1 0 150 50 Tm (Upwards) Tj ET");
+    let page = doc.page_iter().next().unwrap();
+    doc.get_dictionary_mut(page).unwrap().set("Contents", c);
+    let mut ed = editor(doc);
+    for (old, new) in [("Both sides", "Both sides"), ("Both sides", "Both three sides, 你好"), ("Both three sides, 你好", "sides"), ("sides", "")] {
+        let line = ed.text_lines(0).unwrap().iter().position(|l| l.text == old).unwrap();
+        let stops = ed.line_stops(0, line, old, new).unwrap().unwrap();
+        assert_eq!(stops.len(), new.chars().count() + 1);
+        assert!(stops.is_sorted() && (stops[0] - 20.0).abs() < 0.1, "{stops:?}");
+        change(&mut ed, 0, old, new);
+        if let Some(l) = ed.text_lines(0).unwrap().iter().find(|l| l.text == new) {
+            assert!((l.rect.x1 - stops.last().unwrap()).abs() < 0.1, "{new}: {} {stops:?}", l.rect.x1);
+        }
+    }
+    let line = ed.text_lines(0).unwrap().iter().position(|l| l.text == "Upwards").unwrap();
+    assert_eq!(ed.line_stops(0, line, "Upwards", "Up").unwrap(), None);
+}
+
 fn editor_bytes(ed: &Editor) -> Vec<u8> {
     let mut out = vec![];
     ed.doc.clone().save_to(&mut out).unwrap();

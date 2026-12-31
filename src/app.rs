@@ -329,6 +329,7 @@ impl App {
                             d.pending_page.remove(&page);
                         }
                         d.ghosts.retain(|g| g.0 != page);
+                        d.line_ghost.take_if(|g| g.0 == page);
                         d.field_ghosts.retain(|_, g| g.0 != page);
                         d.tex.insert(page, tex);
                     }
@@ -869,8 +870,13 @@ impl App {
             Some(id) => Edit::SetText { page: b.page, id, text: b.text.clone() },
         };
         let ok = self.edit(ctx, edit);
-        if !ok && let Some(d) = &mut self.doc {
-            d.box_edit = Some(crate::doc::BoxEdit { focused: false, ..b });
+        if let Some(d) = &mut self.doc {
+            if ok {
+                let band = b.live.and_then(|l| l.band).filter(|band| band.text == b.text);
+                d.line_ghost = band.map(|band| (b.page, band));
+            } else {
+                d.box_edit = Some(crate::doc::BoxEdit { focused: false, ..b });
+            }
         }
         ok
     }
@@ -1155,6 +1161,12 @@ impl App {
                     {
                         let (old, new) = (l.text.clone(), l.text.replace(old, new));
                         self.edit(ctx, Edit::ReplaceLine { page: 0, line, old, new });
+                    }
+                }
+                // The same change, but still being typed.
+                "typing" => {
+                    if let (Some(b), Some((old, new))) = (self.doc.as_mut().and_then(|d| d.box_edit.as_mut()), value.split_once('>')) {
+                        b.text = b.text.replace(old, new);
                     }
                 }
                 // The first line that starts with these words.

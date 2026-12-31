@@ -7,6 +7,7 @@ mod dialogs;
 mod doc;
 mod icons;
 mod import;
+mod live;
 mod logic;
 #[cfg(target_os = "macos")]
 mod mac_open;

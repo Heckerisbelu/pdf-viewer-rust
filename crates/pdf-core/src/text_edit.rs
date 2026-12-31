@@ -692,12 +692,14 @@ struct Plan {
     mcids: Vec<i64>,
     /// Property lists that are no longer used.
     lists: Vec<Vec<u8>>,
+    /// Where each character of the new line begins along it, then where the last one ends.
+    stops: Vec<f64>,
 }
 
 impl Content<'_> {
     /// Shapes `text` in the font of `model` as far as that has the characters, and says
-    /// how wide it is on the page.
-    fn shape(&self, text: &str, model: usize, line: &Line, typeset: &mut Typeset) -> Result<(Pieces, f64)> {
+    /// how far each character reaches on the page.
+    fn shape(&self, text: &str, model: usize, line: &Line, typeset: &mut Typeset) -> Result<(Pieces, Vec<f64>)> {
         let run = &self.runs[self.glyphs[model].run];
         let (_, font) = run.state.font.as_ref().context("this text has no font")?;
         let used: HashMap<&str, &Code> = (self.glyphs.iter())
@@ -711,6 +713,7 @@ impl Content<'_> {
         let tracking = line.tracking / run.scale();
         let mut pieces: Pieces = vec![(None, Shown::default())];
         let mut width = 0.0;
+        let mut reach = vec![];
         typeset.prefer(font.substitutes());
         for c in text.chars() {
             let c = if c.is_whitespace() && c != '\u{3000}' { ' ' } else { c };
@@ -732,6 +735,7 @@ impl Content<'_> {
             };
             width += advance;
             if bytes.is_empty() {
+                reach.push(width * run.scale());
                 pieces.last_mut().expect("never empty").1.shift(-advance / run.unit());
                 continue;
             }
@@ -744,8 +748,9 @@ impl Content<'_> {
                 shown.shift(-tracking / run.unit());
                 width += tracking;
             }
+            reach.push(width * run.scale());
         }
-        Ok((pieces, width * run.scale()))
+        Ok((pieces, reach))
     }
 
     fn plan(&self, doc: &Document, line: &Line, new: &str) -> Result<Plan> {
@@ -756,9 +761,14 @@ impl Content<'_> {
         let mut moved: HashMap<usize, f64> = HashMap::new();
         let mut inserts: Vec<Insert> = vec![];
         let mut shift = 0.0f64;
+        let mut stops = vec![];
         for step in compare(items, new) {
             match step {
                 Step::Keep(range) => {
+                    for i in &items[range.clone()] {
+                        let n = i.text.chars().count();
+                        stops.extend((0..n).map(|k| i.u0 + (i.u1 - i.u0) * k as f64 / n as f64 + shift));
+                    }
                     if shift.abs() > 0.001 {
                         moved.extend(items[range].iter().flat_map(|i| &i.glyphs).map(|g| (*g, shift)));
                     }
@@ -779,8 +789,9 @@ impl Content<'_> {
                     } + shift;
                     let mut width = 0.0;
                     if !text.is_empty() {
-                        let pieces;
-                        (pieces, width) = self.shape(&text, model, line, &mut typeset)?;
+                        let (pieces, reach) = self.shape(&text, model, line, &mut typeset)?;
+                        width = reach.last().copied().unwrap_or(0.0);
+                        stops.extend([0.0].iter().chain(&reach).take(reach.len()).map(|r| start + r));
                         inserts.push(Insert { model, start, pieces });
                     }
                     let old_end = items.get(range.end).or(items.last()).map_or(start, |i| if range.end < items.len() { i.u0 } else { i.u1 });
@@ -791,6 +802,7 @@ impl Content<'_> {
         if shift.abs() > 0.001 {
             moved.extend(line.trailing.iter().map(|g| (*g, shift)));
         }
+        stops.push(items.last().map_or(0.0, |i| i.u1) + shift);
 
         // Names for more fonts that the content does not use yet.
         let taken = self.resources.and_then(|r| get_dict(doc, r, b"Font"));
@@ -835,7 +847,7 @@ impl Content<'_> {
         let mut mentioned = HashSet::new();
         crate::pages::collect_names(&content, &mut mentioned);
         lists.retain(|l| !mentioned.contains(l));
-        Ok(Plan { content, typeset, names, mcids, lists })
+        Ok(Plan { content, typeset, names, mcids, lists, stops })
     }
 
     /// What takes the place of one text-showing operator.
@@ -978,6 +990,45 @@ impl Editor {
         Ok(contents.iter().flat_map(|c| c.lines().into_iter().map(|l| c.describe(&l, &geom)).collect::<Vec<_>>()).collect())
     }
 
+    /// Line number `line` of `text_lines`, which must still read `old`, and its content.
+    fn find_line<'c, 'd>(contents: &'c [Content<'d>], geom: &PageGeom, line: usize, old: &str) -> Result<(&'c Content<'d>, Line)> {
+        let mut index = line;
+        for c in contents {
+            let mut lines = c.lines();
+            if index < lines.len() {
+                let line = lines.swap_remove(index);
+                let shown = c.describe(&line, geom);
+                if shown.text != old {
+                    break;
+                }
+                if let Some(problem) = shown.problem {
+                    bail!(problem);
+                }
+                return Ok((c, line));
+            }
+            index -= lines.len();
+        }
+        bail!("this text is no longer there")
+    }
+
+    /// Where the characters of a line would stand if it read `new`: the left edge of each
+    /// on the displayed page, then the right edge of the last one. `None` for lines that do
+    /// not run from left to right there.
+    pub fn line_stops(&self, page: usize, line: usize, old: &str, new: &str) -> Result<Option<Vec<f32>>> {
+        let id = self.page_id(page)?;
+        let geom = self.geom_of(id);
+        let contents = self.page_contents(id)?;
+        let (content, line) = Self::find_line(&contents, &geom, line, old)?;
+        let plan = content.plan(&self.doc, &line, new)?;
+        let Some(g) = line.items.iter().find_map(|i| i.glyphs.first()).map(|g| &content.glyphs[*g]) else { return Ok(None) };
+        let at = |u: f64| geom.to_view((u * g.dir.0 - g.v * g.dir.1) as f32, (u * g.dir.1 + g.v * g.dir.0) as f32);
+        let (a, b) = (at(g.u0), at(g.u0 + 100.0));
+        if (a.y - b.y).abs() > 0.5 || b.x < a.x {
+            return Ok(None);
+        }
+        Ok(Some(plan.stops.iter().map(|u| at(*u).x).collect()))
+    }
+
     /// Changes line number `line` of `text_lines`, which must still read `old`. The rest of
     /// the line moves to make room. An empty `new` removes the line.
     pub fn replace_line(&mut self, page: usize, line: usize, old: &str, new: &str) -> Result<()> {
@@ -988,24 +1039,7 @@ impl Editor {
         }
         let geom = self.geom_of(id);
         let contents = self.page_contents(id)?;
-        let mut index = line;
-        let mut found = None;
-        for c in &contents {
-            let lines = c.lines();
-            if index < lines.len() {
-                found = lines.into_iter().nth(index).map(|l| (c, l));
-                break;
-            }
-            index -= lines.len();
-        }
-        let (content, line) = found.context("this text is no longer there")?;
-        let shown = content.describe(&line, &geom);
-        if shown.text != old {
-            bail!("this text is no longer there");
-        }
-        if let Some(problem) = shown.problem {
-            bail!(problem);
-        }
+        let (content, line) = Self::find_line(&contents, &geom, line, old)?;
         // Unknown characters may stay, but not be typed.
         let known: String = new.chars().filter(|c| *c != '\u{fffd}' && !old.contains(*c)).collect();
         fonts::check(&known)?;

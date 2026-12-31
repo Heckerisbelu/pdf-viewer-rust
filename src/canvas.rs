@@ -2,6 +2,7 @@
 
 use crate::app::{Action, App, CommentEdit, CommentTarget, Stamp, want_text};
 use crate::doc::{BoxEdit, Doc, Drag, Edit, FieldEdit};
+use crate::live::{Band, Live};
 use crate::logic::{Layout, PageMap, ZoomMode, anchored_offset, fit_zoom, resize_rect};
 use crate::theme::{accent, canvas_bg};
 use crate::tools::{Style, Tool};
@@ -233,6 +234,9 @@ fn paint_page(app: &App, d: &mut Doc, ui: &Ui, i: usize, m: PageMap) {
         let size = (m.rect.width() / 24.0).clamp(6.0, 16.0);
         let text = "This page is damaged and cannot be displayed.";
         p.text(m.rect.center(), Align2::CENTER_CENTER, text, FontId::proportional(size), Color32::from_gray(90));
+    }
+    if let Some((_, band)) = d.line_ghost.as_ref().filter(|g| g.0 == i) {
+        paint_band(p, m, band);
     }
     let clipped = p.with_clip_rect(m.rect);
 
@@ -560,6 +564,7 @@ fn open_annot_text(app: &mut App, d: &mut Doc, page: usize, a: &AnnotInfo) {
             size: a.font_size.unwrap_or(12.0),
             color: a.color.unwrap_or([0, 0, 0]),
             focused: false,
+            live: None,
         });
     } else {
         app.comment = Some(CommentEdit {
@@ -601,6 +606,7 @@ fn new_box(app: &App, page: usize, size: (f32, f32), rect: Rect) -> BoxEdit {
         size: s.size,
         color: s.color,
         focused: false,
+        live: None,
     }
 }
 
@@ -616,6 +622,7 @@ pub fn line_box(page: usize, line: usize, l: &TextLine) -> BoxEdit {
         size: l.size,
         color: l.color,
         focused: false,
+        live: None,
     }
 }
 
@@ -1039,24 +1046,134 @@ fn context_menu(app: &mut App, d: &mut Doc, resp: &egui::Response) {
 
 // ---------------------------------------------------------------- typing on the page
 
+fn paint_band(p: &Painter, m: PageMap, band: &Band) {
+    let px = |x: usize, y: usize| vec2(x as f32, y as f32) * (m.zoom / band.scale);
+    let r = ERect::from_min_size(m.rect.min + px(band.area.x, band.area.y), px(band.area.width, band.area.height));
+    p.image(band.handle.id(), r, ERect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+}
+
+/// Edits a line where it stands. The page shows the letters, just as they will be; the text
+/// box on top only adds the cursor and the selection. False if this line cannot be shown so.
+fn line_editor(d: &mut Doc, ui: &mut Ui, m: PageMap, id: egui::Id) -> bool {
+    let ctx = ui.ctx().clone();
+    let settled = settled(d, ctx.input(|i| i.time));
+    let size = d.box_edit.as_ref().map(|b| d.sizes[b.page]).unwrap_or_default();
+    let Some(b) = &mut d.box_edit else { return false };
+    let Some(line) = b.line else { return false };
+    let editor = &d.session.editor;
+    let live = b.live.get_or_insert_with(|| Live::start(&ctx, editor, b.page, line, &b.original));
+
+    // The whole width of the page, as the text may grow, and room for tall letters.
+    let scale = m.zoom * ctx.pixels_per_point();
+    let full = vec2((size.0 * scale).round(), (size.1 * scale).round());
+    let from = ((b.rect.y0 - b.size * 0.5) * scale).clamp(0.0, full.y - 1.0).floor();
+    let to = ((b.rect.y1 + b.size * 0.5) * scale).clamp(from + 1.0, full.y).ceil();
+    // Zoomed in far, only what is near the window, in steps so that scrolling is not all drawing.
+    let (left, right) = if full.x > 6000.0 {
+        let clip = ui.clip_rect();
+        let x = |x: f32| (x - m.rect.min.x) * ctx.pixels_per_point() / 512.0;
+        let left = ((x(clip.min.x).floor() - 1.0) * 512.0).clamp(0.0, full.x - 1.0);
+        (left, ((x(clip.max.x).ceil() + 1.0) * 512.0).clamp(left + 1.0, full.x))
+    } else {
+        (0.0, full.x)
+    };
+    let area = Area { x: left as usize, y: from as usize, width: (right - left) as usize, height: (to - from) as usize };
+    let Some(stops) = live.stops(editor, b.page, line, &b.original, &b.text) else { return false };
+    if settled {
+        live.update(&ctx, &b.text, &b.original, scale, area);
+    }
+    if let Some(band) = &live.band {
+        paint_band(ui.painter(), m, band);
+    }
+
+    let r = m.rect_to_screen(b.rect);
+    let start = m.rect.min.x + stops[0] * m.zoom;
+    let end = m.rect.min.x + stops[stops.len() - 1] * m.zoom;
+    let r = ERect::from_min_max(pos2(start, r.min.y), pos2(end.max(r.max.x) + b.size * m.zoom, r.max.y));
+    let dark = b.color.iter().map(|v| u32::from(*v)).sum::<u32>() > 600; // light text sits on something dark
+    let ink = if dark { Color32::WHITE } else { accent(false) };
+    ui.painter().rect_stroke(r.expand(2.0), 2.0, Stroke::new(1.5, accent(false)), StrokeKind::Outside);
+    if b.text.is_empty() {
+        let font = FontId::proportional((b.size * m.zoom).min(r.height() * 0.8));
+        let at = pos2(r.min.x + 4.0, r.center().y);
+        ui.painter().text(at, Align2::LEFT_CENTER, "Nothing: the line is removed", font, Color32::from_gray(140));
+    }
+
+    let (page, original, height) = (b.page, b.original.clone(), r.height());
+    let mut layouter = |ui: &Ui, text: &dyn egui::TextBuffer, _: f32| {
+        let text = text.as_str();
+        let format = egui::TextFormat {
+            font_id: FontId::proportional(height * 0.7),
+            color: Color32::TRANSPARENT,
+            line_height: Some(height),
+            ..Default::default()
+        };
+        let job = egui::text::LayoutJob::single_section(text.to_owned(), format);
+        let mut galley = ui.fonts_mut(|f| f.layout_job(job));
+        let stops = live.stops(editor, page, line, &original, text);
+        if let Some(stops) = stops
+            && let [row] = &mut std::sync::Arc::make_mut(&mut galley).rows[..]
+            && row.row.glyphs.len() + 1 == stops.len()
+        {
+            let row = std::sync::Arc::make_mut(&mut row.row);
+            for (g, w) in row.glyphs.iter_mut().zip(stops.windows(2)) {
+                g.pos.x = (w[0] - stops[0]) * m.zoom;
+                g.advance_width = (w[1] - w[0]) * m.zoom;
+            }
+            let width = (stops[stops.len() - 1] - stops[0]) * m.zoom;
+            row.size.x = width;
+            std::sync::Arc::make_mut(&mut galley).rect.max.x = width;
+        }
+        galley
+    };
+    let edit = TextEdit::singleline(&mut b.text)
+        .id(id)
+        .layouter(&mut layouter)
+        .clip_text(false)
+        .desired_width(r.width())
+        .margin(Vec2::ZERO)
+        .frame(egui::Frame::NONE);
+    let before = ui.visuals().clone();
+    let v = ui.visuals_mut();
+    v.text_cursor.stroke.color = ink;
+    v.selection.bg_fill = Color32::from_rgba_unmultiplied(20, 130, 200, 80);
+    v.selection.stroke.color = Color32::TRANSPARENT;
+    let resp = ui.put(r, edit);
+    *ui.visuals_mut() = before;
+    if !b.focused {
+        resp.request_focus();
+        b.focused = true;
+    }
+    true
+}
+
 fn box_editor(app: &mut App, d: &mut Doc, ui: &mut Ui, maps: &[(usize, PageMap)]) {
     let Some(b) = &mut d.box_edit else { return };
     let Some(m) = maps.iter().find(|m| m.0 == b.page).map(|m| m.1) else {
         b.focused = false; // scrolled away: take the keyboard again when it comes back
         return;
     };
-    let r = m.rect_to_screen(b.rect);
     let id = egui::Id::unique("text box editor");
     // Escape finishes instead of discarding, so typed text is never lost.
     let done = !modal_open(app)
         && ui.input_mut(|i| {
             i.consume_key(Modifiers::NONE, Key::Escape) || i.consume_key(Modifiers::COMMAND, Key::Enter)
         });
+    let enter = b.line.is_some()
+        && !modal_open(app)
+        && ui.memory(|m| m.has_focus(id))
+        && ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter));
+    if done || enter {
+        app.actions.push(Action::CommitBox);
+    }
+    if b.line.is_some() && line_editor(d, ui, m, id) {
+        return;
+    }
+    let Some(b) = &mut d.box_edit else { return };
     let c = color(b.color, 1.0);
     let mut font = FontId::proportional(b.size * m.zoom);
     let mut fill = Color32::WHITE;
-    let mut r = r;
-    let mut enter = false;
+    let mut r = m.rect_to_screen(b.rect);
     if b.line.is_some() {
         // Letters here are wider than in many fonts: use the size at which the line fits.
         let wide = |t: &str, f: &FontId| ui.painter().layout_no_wrap(t.to_owned(), f.clone(), c).size().x;
@@ -1068,7 +1185,6 @@ fn box_editor(app: &mut App, d: &mut Doc, ui: &mut Ui, maps: &[(usize, PageMap)]
         if b.color.iter().map(|v| u32::from(*v)).sum::<u32>() > 600 {
             fill = Color32::from_gray(60);
         }
-        enter = !modal_open(app) && ui.memory(|m| m.has_focus(id)) && ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter));
     }
     let edit = if b.line.is_some() { TextEdit::singleline(&mut b.text) } else { TextEdit::multiline(&mut b.text) }
         .id(id)
@@ -1087,9 +1203,6 @@ fn box_editor(app: &mut App, d: &mut Doc, ui: &mut Ui, maps: &[(usize, PageMap)]
     if !b.focused {
         resp.request_focus();
         b.focused = true;
-    }
-    if done || enter {
-        app.actions.push(Action::CommitBox);
     }
 }
 

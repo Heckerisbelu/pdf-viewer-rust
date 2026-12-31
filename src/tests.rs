@@ -1388,3 +1388,45 @@ fn a_line_of_the_page_can_be_changed() {
     assert!(r.doc().box_edit.is_none());
     assert!(r.app.toasts.iter().any(|t| t.error));
 }
+
+#[test]
+fn a_line_looks_the_same_while_it_is_changed() {
+    let mut r = Robot::new(with_text("The quick brown fox"));
+    r.tool(Tool::EditText);
+    let l = r.doc().lines(0)[0].clone();
+    let y = (l.rect.y0 + l.rect.y1) / 2.0;
+    r.click(0, l.rect.x0 + 10.0, y);
+    r.step(vec![]);
+    let shown = |a: &crate::app::App, text: &str| {
+        let b = a.doc.as_ref().and_then(|d| d.box_edit.as_ref()).expect("still open");
+        b.live.as_ref().and_then(|l| l.band.as_ref()).is_some_and(|b| b.text == text)
+    };
+    // The page itself shows the old text, so nothing is drawn until something is typed.
+    assert!(r.doc().box_edit.as_ref().unwrap().live.as_ref().unwrap().band.is_none());
+    r.step(vec![Event::Text(" 你好".into())]);
+    r.until("the typed text", |a| shown(a, "The quick brown fox 你好"));
+
+    // A click between two letters of the page puts the cursor there.
+    let stops = r.doc().session.editor.line_stops(0, 0, &l.text, "The quick brown fox 你好").unwrap().unwrap();
+    r.click(0, stops[10] + 0.3, y);
+    r.step(vec![Event::Text("very ".into())]);
+    let now = "The quick very brown fox 你好";
+    assert_eq!(r.doc().box_edit.as_ref().unwrap().text, now);
+    r.until("the second change", |a| shown(a, now));
+
+    // The new words stay in view while the page is drawn again.
+    r.key(Key::Enter, Modifiers::NONE);
+    r.no_errors();
+    assert_eq!(r.doc().lines(0)[0].text, now);
+    r.until("the page", |a| a.doc.as_ref().is_some_and(|d| d.line_ghost.is_none() && d.tex.get(&0).is_some_and(|t| t.rev == d.session.rev)));
+
+    // Emptied and filled again.
+    r.click(0, l.rect.x0 + 10.0, y);
+    r.key(Key::A, Modifiers::COMMAND);
+    r.key(Key::Backspace, Modifiers::NONE);
+    r.until("an empty line", |a| shown(a, ""));
+    r.step(vec![Event::Text("New".into())]);
+    r.key(Key::Enter, Modifiers::NONE);
+    assert_eq!(r.doc().lines(0)[0].text, "New");
+    r.no_errors();
+}

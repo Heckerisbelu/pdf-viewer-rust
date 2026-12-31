@@ -2,6 +2,7 @@ use crate::Area;
 use crate::lib_pdfium::{self, Document, LoadError};
 use anyhow::{Result, anyhow};
 use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 
 /// A document opened for printing, apart from the one on the screen. Other threads can
 /// use PDFium between two calls, so the window stays usable.
@@ -36,6 +37,13 @@ impl PrintSource {
     /// clockwise if `turned`. Rows from the top, four bytes per pixel: blue, green, red, unused.
     pub fn draw(&self, page: usize, full: (usize, usize), turned: bool, area: Area) -> Result<Vec<u8>> {
         lib_pdfium::lock()?.render_print(self.doc()?, page, full, turned, area)
+    }
+
+    /// Draws `area` of a page as the window shows it. The area must lie within the page.
+    pub fn draw_view(&self, page: usize, scale: f32, area: Area) -> Result<Vec<u8>> {
+        let drawn = lib_pdfium::lock()?.render(self.doc()?, page, scale, Some(area), &AtomicBool::new(false))?;
+        let drawn = drawn.filter(|b| b.area == area).ok_or_else(|| anyhow!("this part is not on the page"))?;
+        Ok(drawn.rgba)
     }
 }
 

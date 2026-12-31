@@ -13,6 +13,8 @@ use std::ops::Range;
 use std::rc::Rc;
 use std::sync::Arc;
 
+use crate::live::{Band, Live};
+
 /// One undoable change. Kept as data so it can wait for a confirmation.
 pub enum Edit {
     Add(Vec<(usize, NewAnnot)>),
@@ -191,6 +193,8 @@ pub struct BoxEdit {
     pub size: f32,
     pub color: Rgb,
     pub focused: bool,
+    /// For lines of the page, once they are on screen.
+    pub live: Option<Live>,
 }
 
 pub struct FieldEdit {
@@ -236,6 +240,8 @@ pub struct Doc {
     pub ghosts: Vec<(usize, NewAnnot)>,
     pub field_ghosts: HashMap<ObjId, (usize, String)>,
     pub box_edit: Option<BoxEdit>,
+    /// The line changed last, painted until the page image includes the change.
+    pub line_ghost: Option<(usize, Band)>,
     pub field: Option<FieldEdit>,
     pub page_sel: BTreeSet<usize>,
     pub page_anchor: usize,
@@ -287,6 +293,7 @@ impl Doc {
             ghosts: vec![],
             field_ghosts: HashMap::new(),
             box_edit: None,
+            line_ghost: None,
             field: None,
             page_sel: BTreeSet::new(),
             page_anchor: 0,
@@ -389,6 +396,7 @@ impl Doc {
     /// until the new ones arrive.
     pub fn after_change(&mut self, impact: Impact, worker: &Worker) {
         let rev = self.session.rev;
+        self.line_ghost = None;
         self.pending_page.clear();
         self.pending_text.clear();
         self.pending_thumb.clear();
