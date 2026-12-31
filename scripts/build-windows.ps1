@@ -32,6 +32,11 @@ try {
 }
 
 $target = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { Join-Path $root 'target' }
+# Deleting the folder of an open app would stop half way.
+$exe = Join-Path $app 'PDFViewer.exe'
+if (Get-Process PDFViewer -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $exe }) {
+    throw 'PDFViewer is open. Save your work, close it, then run this again.'
+}
 if (Test-Path $app) { Remove-Item -Recurse -Force $app }
 New-Item -ItemType Directory -Force (Join-Path $app 'licenses\pdfium') | Out-Null
 Copy-Item (Join-Path $target 'release\PDFViewer.exe') (Join-Path $app 'PDFViewer.exe')
