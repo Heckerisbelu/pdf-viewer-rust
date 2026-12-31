@@ -25,7 +25,7 @@ unsafe extern "C-unwind" fn open_urls(_this: *mut AnyObject, _cmd: Sel, _app: *m
     if let Ok(mut files) = FILES.lock() {
         files.extend(paths);
     }
-    repaint();
+    wake();
 }
 
 /// Returns an `NSApplicationTerminateReply`: 1 to quit now, 0 to stay and ask first.
@@ -34,14 +34,23 @@ unsafe extern "C-unwind" fn should_terminate(_this: *mut AnyObject, _cmd: Sel, _
         return 1;
     }
     QUIT.store(true, Ordering::Relaxed);
-    repaint();
+    wake();
     0
 }
 
-fn repaint() {
+/// Has the app handle what just arrived, and shows its window: hidden or in the Dock, nobody
+/// would see the opened file or the question about unsaved changes. Main thread only.
+fn wake() {
     if let Ok(wake) = WAKE.lock()
         && let Some(ctx) = &*wake
     {
+        // SAFETY: a standard AppKit call on the main thread, where AppKit runs the functions above.
+        unsafe {
+            let app: *mut AnyObject = msg_send![class!(NSApplication), sharedApplication];
+            let _: () = msg_send![app, unhide: std::ptr::null_mut::<AnyObject>()];
+        }
+        ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+        ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
         ctx.request_repaint();
     }
 }
