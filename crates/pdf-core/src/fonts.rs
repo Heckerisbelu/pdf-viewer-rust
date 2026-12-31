@@ -6,8 +6,10 @@ use crate::appearance::{Canvas, Font, win_ansi};
 use crate::doc::{add_object, reals};
 use anyhow::{Context, Result, anyhow, bail};
 use lopdf::{Dictionary, Document, Object, Stream};
+use std::collections::HashMap;
+use std::io::{Read, Seek, SeekFrom};
 use std::path::PathBuf;
-use std::sync::{LazyLock, OnceLock};
+use std::sync::{LazyLock, Mutex, OnceLock};
 use subsetter::GlyphRemapper;
 use ttf_parser::{Face, Permissions, RawFace, Tag, name_id};
 
@@ -45,7 +47,7 @@ const FONT_FILES: &[(&str, &str)] = &[
     ("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", ""),
 ];
 
-struct SystemFont {
+pub(crate) struct SystemFont {
     path: PathBuf,
     index: u32,
     name: String,
@@ -67,6 +69,10 @@ impl SystemFont {
         } else {
             PathBuf::from(file)
         };
+        Self::load_path(path, wanted)
+    }
+
+    fn load_path(path: PathBuf, wanted: &str) -> Option<Self> {
         let data = std::fs::read(&path).ok()?;
         let postscript_name = |f: &Face| {
             // Some Apple fonts only have names in the old Mac encoding, which `to_string`
@@ -124,10 +130,97 @@ impl SystemFont {
         })
     }
 
-    fn find(&self, c: char) -> Option<(u16, f32)> {
+    /// Glyph number and advance width in 1/1000 em.
+    pub fn find(&self, c: char) -> Option<(u16, f32)> {
         let i = self.glyphs.binary_search_by_key(&(c as u32), |g| g.0).ok()?;
         Some((self.glyphs[i].1, self.glyphs[i].2))
     }
+}
+
+/// Compares font names without regard to case, spaces and punctuation.
+fn plain_name(name: &str) -> String {
+    name.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect()
+}
+
+fn font_folders() -> Vec<PathBuf> {
+    let var = |k: &str| std::env::var_os(k).map(PathBuf::from);
+    if cfg!(windows) {
+        let system = var("SystemRoot").unwrap_or("C:\\Windows".into()).join("Fonts");
+        std::iter::once(system).chain(var("LOCALAPPDATA").map(|p| p.join("Microsoft\\Windows\\Fonts"))).collect()
+    } else if cfg!(target_os = "macos") {
+        let fixed = ["/System/Library/Fonts", "/System/Library/Fonts/Supplemental", "/Library/Fonts"].map(PathBuf::from);
+        fixed.into_iter().chain(var("HOME").map(|p| p.join("Library/Fonts"))).collect()
+    } else {
+        ["/usr/share/fonts/truetype/dejavu", "/usr/share/fonts/truetype/liberation"].map(PathBuf::from).into()
+    }
+}
+
+/// The names of every face in a font file, reading no more of it than needed:
+/// PostScript name first, then other names it may be known by.
+fn face_names(path: &std::path::Path) -> Option<Vec<(String, Vec<String>)>> {
+    let mut file = std::fs::File::open(path).ok()?;
+    let mut read = |at: u64, len: usize| -> Option<Vec<u8>> {
+        let mut buf = vec![0; len];
+        file.seek(SeekFrom::Start(at)).ok()?;
+        file.read_exact(&mut buf).ok()?;
+        Some(buf)
+    };
+    let int = |b: &[u8]| b.iter().fold(0usize, |v, b| v << 8 | usize::from(*b));
+    let head = read(0, 12)?;
+    let starts: Vec<usize> = if head.starts_with(b"ttcf") {
+        read(12, int(&head[8..12]).min(64) * 4)?.chunks(4).map(int).collect()
+    } else {
+        vec![0]
+    };
+    let mut out = vec![];
+    for start in starts {
+        let count = int(&read(start as u64 + 4, 2)?);
+        let tables = read(start as u64 + 12, count * 16)?;
+        let Some(t) = tables.chunks(16).find(|t| t.starts_with(b"name")) else { continue };
+        let data = read(int(&t[8..12]) as u64, int(&t[12..16]).min(1 << 20))?;
+        let Some(table) = ttf_parser::name::Table::parse(&data) else { continue };
+        let all = |id: u16| table.names.into_iter().filter(move |n| n.name_id == id).filter_map(|n| n.to_string());
+        let Some(postscript) = all(name_id::POST_SCRIPT_NAME).next() else { continue };
+        let styles: Vec<String> = all(name_id::SUBFAMILY).collect();
+        let mut names = vec![postscript.clone()];
+        names.extend(all(name_id::FULL_NAME));
+        for family in all(name_id::FAMILY) {
+            names.extend(styles.iter().map(|s| format!("{family}{s}")));
+            if styles.iter().any(|s| s == "Regular") {
+                names.push(family);
+            }
+        }
+        out.push((postscript, names));
+    }
+    Some(out)
+}
+
+/// The installed font a PDF calls `name`, if it may be embedded.
+pub(crate) fn installed(name: &str) -> Option<&'static SystemFont> {
+    /// Where each font is, by all of its names.
+    static NAMES: LazyLock<HashMap<String, (PathBuf, String)>> = LazyLock::new(|| {
+        let mut out = HashMap::new();
+        for entry in font_folders().iter().filter_map(|f| std::fs::read_dir(f).ok()).flatten().flatten() {
+            let path = entry.path();
+            let kind = path.extension().and_then(|e| e.to_str()).unwrap_or_default().to_lowercase();
+            if !matches!(kind.as_str(), "ttf" | "ttc" | "otf" | "otc") {
+                continue;
+            }
+            for (postscript, names) in face_names(&path).unwrap_or_default() {
+                for n in names {
+                    out.entry(plain_name(&n)).or_insert_with(|| (path.clone(), postscript.clone()));
+                }
+            }
+        }
+        out
+    });
+    static LOADED: LazyLock<Mutex<HashMap<String, Option<&'static SystemFont>>>> = LazyLock::new(Mutex::default);
+    let (path, postscript) = NAMES.get(&plain_name(name))?;
+    let mut loaded = LOADED.lock().unwrap_or_else(|e| e.into_inner());
+    // Kept until the program ends, like the fonts in `system_font`.
+    *loaded.entry(postscript.clone()).or_insert_with(|| {
+        SystemFont::load_path(path.clone(), postscript).map(|f| &*Box::leak(Box::new(f)))
+    })
 }
 
 /// The best installed font for a character. Fonts are read when first needed and only
@@ -180,10 +273,10 @@ pub(crate) fn check(text: &str) -> Result<()> {
 pub(crate) struct Glyph {
     pub ch: char,
     /// Advance in 1/1000 em.
-    width: f32,
+    pub width: f32,
     /// 0 is the simple font, others count from 1.
-    font: usize,
-    code: u16,
+    pub font: usize,
+    pub code: u16,
 }
 
 pub(crate) fn width(text: &[Glyph], size: f32) -> f32 {
@@ -247,20 +340,28 @@ struct Used {
 /// the characters it lacks.
 pub(crate) struct Typeset {
     pub base: Font,
+    /// Installed fonts to try before the simple one.
+    prefer: Vec<&'static SystemFont>,
     used: Vec<Used>,
 }
 
 impl Typeset {
     pub fn new(base: Font) -> Self {
-        Self { base, used: vec![] }
+        Self { base, prefer: vec![], used: vec![] }
     }
 
-    fn glyph(&mut self, ch: char) -> Option<Glyph> {
-        if let Some(code) = win_ansi(ch) {
+    /// Tries these before the simple font for the characters that follow.
+    pub fn prefer(&mut self, fonts: Vec<&'static SystemFont>) {
+        self.prefer = fonts;
+    }
+
+    pub fn glyph(&mut self, ch: char) -> Option<Glyph> {
+        let preferred = self.prefer.iter().copied().find(|f| f.find(ch).is_some() && !needs_shaping(ch));
+        if preferred.is_none() && let Some(code) = win_ansi(ch) {
             let ch = if ch == '\t' { ' ' } else { ch };
             return Some(Glyph { ch, width: self.base.widths[code as usize], font: 0, code: code.into() });
         }
-        let font = system_font(ch).filter(|_| !needs_shaping(ch))?;
+        let font = preferred.or_else(|| system_font(ch).filter(|_| !needs_shaping(ch)))?;
         let (glyph, width) = font.find(ch)?;
         let i = self.used.iter().position(|u| std::ptr::eq(u.font, font)).unwrap_or_else(|| {
             self.used.push(Used { font, remapper: GlyphRemapper::new(), chars: vec![] });
@@ -307,6 +408,11 @@ impl Typeset {
         } else {
             c.raw(&format!("/PEU{font} {size} Tf"));
         }
+    }
+
+    /// Embeds the installed fonts' characters that were shaped, in order from font 1.
+    pub fn embed_fonts(&self, doc: &mut Document) -> Result<Vec<ObjId>> {
+        self.used.iter().map(|u| u.embed(doc)).collect()
     }
 
     /// Embeds the installed fonts' characters that were shaped. Call once, when drawing is done.
@@ -439,6 +545,22 @@ mod tests {
         if found == 0 {
             println!("SKIPPED: none of the fonts is installed");
         }
+    }
+
+    #[test]
+    fn installed_fonts_are_found_by_the_names_pdfs_use() {
+        if cfg!(not(any(windows, target_os = "macos"))) {
+            return;
+        }
+        for (name, wanted) in [
+            ("ArialMT", "ArialMT"),
+            ("Arial,Bold", "ArialBoldMT"),
+            ("TimesNewRoman", "TimesNewRomanPSMT"),
+            ("TimesNewRomanPS-BoldItalicMT", "TimesNewRomanPSBoldItalicMT"),
+        ] {
+            assert_eq!(installed(name).map(|f| f.name.as_str()), Some(wanted), "{name}");
+        }
+        assert!(installed("No Such Font").is_none());
     }
 
     #[test]

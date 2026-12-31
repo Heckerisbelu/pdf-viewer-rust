@@ -6,7 +6,7 @@ use crate::session::Session;
 use crate::tools::Tool;
 use anyhow::Result;
 use eframe::egui::{TextureHandle, Vec2};
-use pdf_core::{AnnotInfo, AnnotKind, Editor, FieldValue, FormWidget, Link, NewAnnot, ObjId, PageGeom, Pt, Rect, Rgb};
+use pdf_core::{AnnotInfo, AnnotKind, Editor, FieldValue, FormWidget, Link, NewAnnot, ObjId, PageGeom, Pt, Rect, Rgb, TextLine};
 use pdf_render::{Area, OutlineItem, PageText, Request, SearchHit, Selection, Worker};
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::ops::Range;
@@ -21,6 +21,8 @@ pub enum Edit {
     SetText { page: usize, id: ObjId, text: String },
     SetColor { page: usize, id: ObjId, color: Rgb },
     DeleteAnnot { page: usize, id: ObjId },
+    /// Changes a line of the page's own text, given its number and what it says now.
+    ReplaceLine { page: usize, line: usize, old: String, new: String },
     SetField { id: ObjId, value: FieldValue },
     Rotate { pages: Vec<usize>, turns: i32 },
     DeletePages(Vec<usize>),
@@ -34,6 +36,8 @@ pub enum Edit {
 pub enum Impact {
     /// Only these pages look different; numbering is unchanged.
     Pages(Vec<usize>),
+    /// The page's own text changed too; numbering is unchanged.
+    Content(usize),
     /// Any page may look different; numbering is unchanged.
     Appearance,
     /// For each new page, the old page it shows unchanged, if any.
@@ -57,6 +61,7 @@ impl Edit {
             Edit::SetText { page, id, text } => e.set_annotation_text(*page, *id, text)?,
             Edit::SetColor { page, id, color } => e.set_annotation_color(*page, *id, *color)?,
             Edit::DeleteAnnot { page, id } => e.delete_annotation(*page, *id)?,
+            Edit::ReplaceLine { page, line, old, new } => e.replace_line(*page, *line, old, new)?,
             Edit::SetField { id, value } => e.set_field(*id, value)?,
             Edit::Rotate { pages, turns } => e.rotate_pages(pages, *turns)?,
             Edit::DeletePages(pages) => e.delete_pages(pages)?,
@@ -81,6 +86,7 @@ impl Edit {
             | Edit::SetText { page, .. }
             | Edit::SetColor { page, .. }
             | Edit::DeleteAnnot { page, .. } => Impact::Pages(vec![*page]),
+            Edit::ReplaceLine { page, .. } => Impact::Content(*page),
             Edit::SetField { .. } => Impact::Appearance,
             Edit::Rotate { pages, .. } => {
                 Impact::Structure((0..before).map(|p| (!pages.contains(&p)).then_some(p)).collect())
@@ -173,10 +179,12 @@ pub enum Drag {
     Resize { page: usize, id: ObjId, rect: Rect, handle: (i8, i8), from: Pt, now: Rect },
 }
 
-/// Text box being typed, new (`id` is None) or existing.
+/// Text box being typed, new (`id` is None) or existing, or a line of the page itself.
 pub struct BoxEdit {
     pub page: usize,
     pub id: Option<ObjId>,
+    /// Number of the page's line that is being changed.
+    pub line: Option<usize>,
     pub rect: Rect,
     pub text: String,
     pub original: String,
@@ -215,6 +223,7 @@ pub struct Doc {
     annots: HashMap<usize, Rc<Vec<AnnotInfo>>>,
     widgets: HashMap<usize, Rc<Vec<FormWidget>>>,
     links: HashMap<usize, Rc<Vec<Link>>>,
+    lines: HashMap<usize, Rc<Vec<TextLine>>>,
     /// Measured heights in the Comments panel, valid for `card_width`.
     pub card_heights: HashMap<ObjId, f32>,
     pub card_width: f32,
@@ -267,6 +276,7 @@ impl Doc {
             annots: HashMap::new(),
             widgets: HashMap::new(),
             links: HashMap::new(),
+            lines: HashMap::new(),
             card_heights: HashMap::new(),
             card_width: 0.0,
             outline: None,
@@ -313,6 +323,21 @@ impl Doc {
     pub fn links(&mut self, page: usize) -> Rc<Vec<Link>> {
         let editor = &self.session.editor;
         self.links.entry(page).or_insert_with(|| Rc::new(editor.links(page).unwrap_or_default())).clone()
+    }
+
+    /// The page's own text, line by line.
+    pub fn lines(&mut self, page: usize) -> Rc<Vec<TextLine>> {
+        let editor = &self.session.editor;
+        self.lines.entry(page).or_insert_with(|| Rc::new(editor.text_lines(page).unwrap_or_default())).clone()
+    }
+
+    /// The line of the page's own text at a point.
+    pub fn line_at(&mut self, page: usize, p: Pt) -> Option<(usize, TextLine)> {
+        let lines = self.lines(page);
+        let near = lines.iter().enumerate().filter(|(_, l)| l.rect.expand(1.5).contains(p));
+        // Where lines overlap, the one whose middle is closest.
+        let far = |l: &TextLine| ((l.rect.y0 + l.rect.y1) / 2.0 - p.y).abs();
+        near.min_by(|a, b| far(a.1).total_cmp(&far(b.1))).map(|(i, l)| (i, l.clone()))
     }
 
     /// Joins `search.page_hits` with matching text boxes, which PDFium does not count as page text.
@@ -370,7 +395,18 @@ impl Doc {
         self.pending_detail.clear();
         self.widgets.clear();
         worker.set_document(rev, self.session.bytes.clone());
+        let impact = match impact {
+            Impact::Content(page) => {
+                self.texts.remove(&page);
+                self.lines.remove(&page);
+                self.text_sel.clear();
+                self.search.done = None;
+                Impact::Pages(vec![page])
+            }
+            other => other,
+        };
         match impact {
+            Impact::Content(_) => {}
             Impact::Pages(pages) => {
                 for t in [&mut self.tex, &mut self.thumbs] {
                     for (p, t) in t.iter_mut() {
@@ -444,6 +480,7 @@ impl Doc {
         self.read_geometry();
         self.annots.clear();
         self.links.clear();
+        self.lines.clear();
         self.details.clear();
         self.text_sel.clear();
         self.selected = None;

@@ -1352,3 +1352,39 @@ fn typing_works_right_after_opening_the_search() {
     r.step(vec![Event::Text("b".into())]);
     assert_eq!(r.doc().search.query, "ab");
 }
+
+#[test]
+fn a_line_of_the_page_can_be_changed() {
+    let mut r = Robot::new(with_text("The quick brown fox"));
+    r.tool(Tool::EditText);
+    let l = r.doc().lines(0)[0].clone();
+    let (x, y) = (l.rect.x0 + 10.0, (l.rect.y0 + l.rect.y1) / 2.0);
+    r.click(0, x, y);
+    assert_eq!(r.doc().box_edit.as_ref().unwrap().text, "The quick brown fox");
+    // Nothing typed, nothing changed.
+    r.key(Key::Enter, Modifiers::NONE);
+    assert!(r.doc().box_edit.is_none() && !r.app.has_unsaved());
+
+    r.click(0, x, y);
+    r.doc().box_edit.as_mut().unwrap().text = "The slow brown fox sleeps".into();
+    r.key(Key::Enter, Modifiers::NONE);
+    r.no_errors();
+    assert!(r.app.has_unsaved());
+    assert_eq!(r.doc().lines(0)[0].text, "The slow brown fox sleeps");
+    assert_eq!(r.app.tool, Tool::EditText, "ready for the next line");
+    // Copying and searching see the new words.
+    r.app.actions.push(Action::SetTool(Tool::Select));
+    r.until("the new text", |a| a.doc.as_ref().is_some_and(|d| d.texts.contains_key(&0)));
+    r.double_click(0, x, y);
+    assert_eq!(r.doc().selected_text().trim(), "The");
+
+    r.app.actions.push(Action::Undo);
+    r.until("the old text", |a| a.doc.as_ref().is_some_and(|d| !d.session.can_undo()));
+    assert_eq!(r.doc().lines(0)[0].text, "The quick brown fox");
+
+    // Where there is no text, a message says so.
+    r.tool(Tool::EditText);
+    r.click(0, 200.0, 250.0);
+    assert!(r.doc().box_edit.is_none());
+    assert!(r.app.toasts.iter().any(|t| t.error));
+}

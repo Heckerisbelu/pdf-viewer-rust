@@ -906,3 +906,155 @@ fn links_lead_to_pages_and_plain_web_addresses_only() {
     assert_eq!(targets, [LinkTarget::Page(3), LinkTarget::Page(1), LinkTarget::Page(2), web("https://example.com/a?b=1"), web("MAILTO:a@b.c")]);
     assert_eq!(links[0].rect, rect(10.0, 270.0, 60.0, 290.0));
 }
+
+fn texts(ed: &Editor, page: usize) -> Vec<String> {
+    ed.text_lines(page).unwrap().into_iter().map(|l| l.text).collect()
+}
+
+fn change(ed: &mut Editor, page: usize, old: &str, new: &str) {
+    let i = texts(ed, page).iter().position(|t| t == old).unwrap_or_else(|| panic!("{old}: {:?}", texts(ed, page)));
+    ed.replace_line(page, i, old, new).unwrap();
+}
+
+#[test]
+fn changing_a_line_leaves_all_other_text_in_place() {
+    // Every operator that shows or places text, each depending on the one before.
+    let mut doc = nested();
+    let c = content(&mut doc, "BT /F1 12 Tf 14 TL 20 250 Td (First line) Tj 5 Tc 0 Tc (, more) Tj T* (Second) Tj \
+        (Third one)' 1 0 (Fourth of all)\" 0 Tw 0 -20 TD [(Fi) 20 (fth) -300 (item)] TJ (!) Tj T* (Sixth) Tj ET \
+        q 0 1 -1 0 150 50 cm BT /F1 10 Tf 1 0 0 1 0 0 Tm (Turned) Tj ET Q 1 0 0 rg BT /F1 9 Tf 20 100 Td (Red) Tj ET");
+    let pages: Vec<ObjId> = doc.page_iter().collect();
+    doc.get_dictionary_mut(pages[0]).unwrap().set("Contents", c.clone());
+    doc.get_dictionary_mut(pages[1]).unwrap().set("Contents", c);
+    let original = editor(doc);
+    let lines = original.text_lines(0).unwrap();
+    let all: Vec<&str> = lines.iter().map(|l| l.text.as_str()).collect();
+    for t in ["First line, more", "Second", "Third one", "Fourth of all", "Fifth item!", "Sixth", "Turned", "Red"] {
+        assert!(all.contains(&t), "{t}: {all:?}");
+    }
+    assert_eq!(lines.iter().find(|l| l.text == "Red").unwrap().color, RED);
+    for (i, l) in lines.iter().enumerate() {
+        for new in ["X", "", "A much longer line than before", &format!("New {}", l.text), &l.text.replace('i', "oo")] {
+            let mut ed = Editor::open(&editor_bytes(&original)).unwrap();
+            ed.replace_line(0, i, &l.text, new).unwrap();
+            let ed = reopen(&mut ed);
+            let now = ed.text_lines(0).unwrap();
+            for other in lines.iter().filter(|o| o.text != l.text) {
+                let same = now.iter().any(|n| n.text == other.text && near(n.rect, other.rect) && n.color == other.color);
+                assert!(same, "{} -> {new}: {other:?} is not in {now:?}", l.text);
+            }
+            let changed: Vec<_> = now.iter().filter(|n| !lines.iter().any(|o| o.text == n.text)).collect();
+            if !new.is_empty() && new != l.text {
+                assert_eq!(changed.len(), 1, "{now:?}");
+                assert_eq!((changed[0].text.as_str(), changed[0].color), (new, l.color));
+                let (a, b) = (changed[0].rect, l.rect);
+                let start = if l.text == "Turned" { a.y1 - b.y1 } else { a.x0 - b.x0 };
+                assert!(start.abs() < 0.02, "{} -> {new}: starts at {a:?}, not {b:?}", l.text);
+            }
+            // The other page drew the same content.
+            assert_eq!(texts(&ed, 1), texts(&original, 1));
+        }
+    }
+    let mut ed = Editor::open(&editor_bytes(&original)).unwrap();
+    assert!(ed.replace_line(0, 0, "something else", "x").is_err());
+    assert!(ed.replace_line(0, 99, "x", "y").is_err());
+}
+
+#[test]
+fn a_space_after_the_line_stays_after_it() {
+    let mut doc = nested();
+    let c = content(&mut doc, "BT /F1 12 Tf 20 250 Td (Both sides) Tj ( ) Tj ET BT /F1 12 Tf 150 250 Td (Next) Tj ET");
+    let page = doc.page_iter().next().unwrap();
+    doc.get_dictionary_mut(page).unwrap().set("Contents", c);
+    let mut ed = editor(doc);
+    change(&mut ed, 0, "Both sides", "On both sides");
+    change(&mut ed, 0, "On both sides", "On both sides of it");
+    change(&mut ed, 0, "On both sides of it", "Both");
+    change(&mut ed, 0, "Both", "Both of them");
+    assert_eq!(texts(&reopen(&mut ed), 0), ["Both of them", "Next"]);
+}
+
+fn editor_bytes(ed: &Editor) -> Vec<u8> {
+    let mut out = vec![];
+    ed.doc.clone().save_to(&mut out).unwrap();
+    out
+}
+
+#[test]
+fn nothing_of_the_old_words_stays_in_the_file() {
+    let mut doc = nested();
+    let c = content(&mut doc, "/P <</MCID 0 /ActualText (Secret spoken) /Lang (en)>> BDC BT /F1 12 Tf 20 250 Td (Secret) Tj ET EMC \
+        /Span /M1 BDC BT /F1 12 Tf 20 200 Td (Secret again) Tj ET EMC");
+    let page = doc.page_iter().next().unwrap();
+    let root = doc.catalog().unwrap().get(b"Pages").unwrap().as_reference().unwrap();
+    let elem = doc.add_object(dictionary! { "S" => "P", "ActualText" => Object::string_literal("Secret element"), "Pg" => page, "K" => 0 });
+    let tree = doc.add_object(dictionary! {
+        "Type" => "StructTreeRoot", "K" => elem,
+        "ParentTree" => dictionary! { "Nums" => vec![0.into(), vec![Object::Reference(elem)].into()] },
+    });
+    doc.catalog_mut().unwrap().set("StructTreeRoot", tree);
+    let mut res = doc.get_dictionary(root).unwrap().get(b"Resources").unwrap().as_dict().unwrap().clone();
+    res.set("Properties", dictionary! { "M1" => dictionary! { "ActualText" => Object::string_literal("Secret property") } });
+    let thumb = doc.add_object(Stream::new(Dictionary::new(), b"Secret picture".to_vec()));
+    let d = doc.get_dictionary_mut(page).unwrap();
+    d.set("Contents", c);
+    d.set("Resources", res);
+    d.set("StructParents", 0);
+    d.set("Thumb", thumb);
+    let mut ed = editor(doc);
+    assert!(all_text(&mut ed).contains("Secret property"));
+    change(&mut ed, 0, "Secret", "Public");
+    change(&mut ed, 0, "Secret again", "Open");
+    assert_eq!(texts(&ed, 0), ["Public", "Open"]);
+    let all = all_text(&mut ed);
+    assert!(!all.contains("Secret"), "{all}");
+    let hex = |s: &str| s.bytes().map(|b| format!("{b:02X}")).collect::<String>();
+    assert!(!all.contains(&hex("Secret")) && all.contains(&hex("Public")), "{all}");
+}
+
+#[test]
+fn text_in_forms_and_new_characters_can_be_changed() {
+    let mut ed = Editor::new_blank(400.0, 300.0).unwrap();
+    let text = |s: &str, y: f32| NewAnnot::Text { rect: rect(20.0, y, 380.0, y + 20.0), text: s.into(), size: 14.0, color: RED };
+    ed.add_annotation(0, &text("Total: 100 pounds", 20.0)).unwrap();
+    ed.flatten().unwrap();
+    change(&mut ed, 0, "Total: 100 pounds", "Total: 250 euros and 7 cents");
+    let mut ed = reopen(&mut ed);
+    assert_eq!(texts(&ed, 0), ["Total: 250 euros and 7 cents"]);
+    if fonts::check("你好").is_err() {
+        println!("SKIPPED: no Chinese font installed");
+        return;
+    }
+    change(&mut ed, 0, "Total: 250 euros and 7 cents", "Total: 250 欧元");
+    let mut ed = reopen(&mut ed);
+    // The font put in for those characters lacks others, which come from a second one.
+    change(&mut ed, 0, "Total: 250 欧元", "合计：250 欧元整 only");
+    let ed = reopen(&mut ed);
+    let l = &ed.text_lines(0).unwrap()[0];
+    assert_eq!((l.text.as_str(), l.color), ("合计：250 欧元整 only", RED));
+    assert!((l.size - 14.0).abs() < 0.01);
+}
+
+#[test]
+fn text_that_cannot_be_changed_says_why() {
+    let mut doc = nested();
+    let form = doc.add_object(Stream::new(
+        dictionary! { "Type" => "XObject", "Subtype" => "Form", "BBox" => reals(&[0.0, 0.0, 99.0, 99.0]) },
+        b"BT /F1 9 Tf (Stamp) Tj ET".to_vec(),
+    ));
+    let c = content(&mut doc, "/X Do 1 0 0 1 50 50 cm /X Do BT /F1 12 Tf 3 Tr 5 200 Td (Hidden) Tj ET");
+    let page = doc.page_iter().next().unwrap();
+    let root = doc.catalog().unwrap().get(b"Pages").unwrap().as_reference().unwrap();
+    let mut res = doc.get_dictionary(root).unwrap().get(b"Resources").unwrap().as_dict().unwrap().clone();
+    res.set("XObject", dictionary! { "X" => form });
+    let d = doc.get_dictionary_mut(page).unwrap();
+    d.set("Contents", c);
+    d.set("Resources", res);
+    let mut ed = editor(doc);
+    let lines = ed.text_lines(0).unwrap();
+    assert_eq!(lines.len(), 2, "{lines:?}");
+    assert!(lines.iter().all(|l| l.text == "Stamp" && l.problem.is_some()));
+    assert!(ed.replace_line(0, 0, "Stamp", "x").is_err());
+    let e = ed.replace_line(1, 0, "PAGE1", "नमस्ते").unwrap_err().to_string();
+    assert!(e.contains("cannot be used"), "{e}");
+}

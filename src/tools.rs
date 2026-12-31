@@ -5,7 +5,7 @@ use pdf_core::{MarkupKind, Rgb};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Tool {
-    Select, Hand, Highlight, Underline, Strike, Note, Text, Draw, Rectangle, Ellipse, Line, Arrow, Image, Sign,
+    Select, Hand, Highlight, Underline, Strike, Note, EditText, Text, Draw, Rectangle, Ellipse, Line, Arrow, Image, Sign,
 }
 
 impl Tool {
@@ -13,7 +13,7 @@ impl Tool {
     pub const GROUPS: [&'static [Tool]; 4] = [
         &[Tool::Select, Tool::Hand],
         &[Tool::Highlight, Tool::Underline, Tool::Strike, Tool::Note],
-        &[Tool::Text, Tool::Draw, Tool::Rectangle, Tool::Ellipse, Tool::Line, Tool::Arrow],
+        &[Tool::EditText, Tool::Text, Tool::Draw, Tool::Rectangle, Tool::Ellipse, Tool::Line, Tool::Arrow],
         &[Tool::Image, Tool::Sign],
     ];
 
@@ -25,6 +25,7 @@ impl Tool {
             Tool::Underline => "Underline",
             Tool::Strike => "Strikethrough",
             Tool::Note => "Note",
+            Tool::EditText => "Edit text",
             Tool::Text => "Text box",
             Tool::Draw => "Draw",
             Tool::Rectangle => "Rectangle",
@@ -42,6 +43,7 @@ impl Tool {
             Tool::Hand => "Drag to move around the document.",
             Tool::Highlight | Tool::Underline | Tool::Strike => "Drag over text to mark it.",
             Tool::Note => "Click where the note should go.",
+            Tool::EditText => "Click a line of the document to change it. Press Enter when done.",
             Tool::Text => "Click or drag a box, then type.",
             Tool::Draw => "Drag to draw freehand.",
             Tool::Rectangle | Tool::Ellipse => "Drag to draw the shape. Hold Shift for equal sides.",
@@ -59,6 +61,7 @@ impl Tool {
             Tool::Underline => Icon::Underline,
             Tool::Strike => Icon::Strike,
             Tool::Note => Icon::Note,
+            Tool::EditText => Icon::EditText,
             Tool::Text => Icon::Text,
             Tool::Draw => Icon::Draw,
             Tool::Rectangle => Icon::Rectangle,
@@ -80,7 +83,7 @@ impl Tool {
     }
 
     pub fn has_color(self) -> bool {
-        !matches!(self, Tool::Select | Tool::Hand | Tool::Image | Tool::Sign)
+        !matches!(self, Tool::Select | Tool::Hand | Tool::EditText | Tool::Image | Tool::Sign)
     }
     pub fn has_width(self) -> bool {
         matches!(self, Tool::Draw | Tool::Rectangle | Tool::Ellipse | Tool::Line | Tool::Arrow)

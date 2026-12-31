@@ -11,6 +11,9 @@ your computer; files are never uploaded.
   the password.
 - **Mark up:** highlight, underline, strike out, sticky notes, freehand drawing,
   rectangles, ellipses, lines and arrows.
+- **Edit text** that is already in the document, one line at a time: choose the tool, click
+  a line, change it and press Enter. The new words use the font of the old ones where
+  possible, and the old words are removed from the page.
 - **Add:** text boxes, pictures and a drawn signature. You can move, resize or
   delete them afterwards.
 - **Forms:** fill text fields, check boxes, radio buttons and drop-down lists.
@@ -84,7 +87,10 @@ installed (`cargo test -- --nocapture` shows it).
 
 ## Limits
 
-- It cannot rewrite existing paragraphs. You can add text on top of a page.
+- Text is edited line by line. Words do not flow on to the next line, so a longer line can
+  run past the margin. Underlines and boxes drawn around text do not move with it. Text in
+  scans, from right to left, or in some special fonts cannot be changed; the app says so.
+  If the document's font lacks a letter and is not installed, a similar font is used.
 - No text recognition (OCR) for scanned pages.
 - **No redaction.** Drawing a filled box over text hides it from view, but the text is
   still in the file and can be copied out.

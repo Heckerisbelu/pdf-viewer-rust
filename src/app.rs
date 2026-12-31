@@ -855,6 +855,10 @@ impl App {
     pub fn commit_box(&mut self, ctx: &egui::Context) -> bool {
         let Some(b) = self.doc.as_mut().and_then(|d| d.box_edit.take()) else { return true };
         let edit = match b.id {
+            _ if b.line.is_some() && b.text == b.original => return true,
+            None if let Some(line) = b.line => {
+                Edit::ReplaceLine { page: b.page, line, old: b.original.clone(), new: b.text.clone() }
+            }
             None if b.text.trim().is_empty() => return true,
             None => Edit::Add(vec![(
                 b.page,
@@ -1144,6 +1148,24 @@ impl App {
                     self.tool = all.copied().find(|t| t.name() == value).unwrap_or(self.tool);
                 }
                 "zoom" => self.actions.push(Action::ZoomTo(value.parse::<f32>().unwrap_or(1.0) * crate::logic::ZOOM_100)),
+                // "change=old>new" changes these words where they first occur.
+                "change" => {
+                    if let (Some(d), Some((old, new))) = (&mut self.doc, value.split_once('>'))
+                        && let Some((line, l)) = d.lines(0).iter().enumerate().find(|l| l.1.text.contains(old))
+                    {
+                        let (old, new) = (l.text.clone(), l.text.replace(old, new));
+                        self.edit(ctx, Edit::ReplaceLine { page: 0, line, old, new });
+                    }
+                }
+                // The first line that starts with these words.
+                "line" => {
+                    if let Some(d) = &mut self.doc {
+                        let lines = d.lines(0);
+                        self.tool = Tool::EditText;
+                        let found = lines.iter().enumerate().find(|l| l.1.text.starts_with(value));
+                        d.box_edit = found.map(|(i, l)| crate::canvas::line_box(0, i, l));
+                    }
+                }
                 "page" => self.actions.push(Action::GoTo(value.parse().unwrap_or(0))),
                 "sign" => self.sign_pad = Some(SignPad { strokes: vec![], color: [17, 24, 39] }),
                 "unsaved" => self.dialog = Some(Dialog::Unsaved(Next::Close)),

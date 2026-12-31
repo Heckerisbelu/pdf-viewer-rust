@@ -5,17 +5,21 @@
 mod annots;
 mod appearance;
 mod cleanup;
+mod content;
 mod doc;
 mod fonts;
 mod forms;
 pub mod geom;
 mod links;
+mod pagefont;
 mod pages;
+mod text_edit;
 #[cfg(test)]
 mod tests;
 
 pub use fonts::is_cjk;
 pub use geom::{PageGeom, Pt, Rect};
+pub use text_edit::TextLine;
 
 /// PDF object number and generation. Stable across `to_bytes` / `open`.
 pub type ObjId = (u32, u16);

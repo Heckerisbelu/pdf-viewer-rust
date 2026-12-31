@@ -784,6 +784,9 @@ fn exercise(editor: &Editor, bytes: &[u8]) {
         e.is_signed();
         for p in 0..e.page_count().min(5) {
             let _ = (e.page_geom(p), e.annotations(p), e.links(p), e.form_widgets(p));
+            for (i, l) in e.text_lines(p).unwrap_or_default().iter().enumerate().take(3) {
+                _ = again().replace_line(p, i, &l.text, "Changed 改");
+            }
         }
     };
     look(editor);
@@ -933,4 +936,76 @@ fn deep_nesting_does_not_overflow_the_stack() {
         }
     };
     std::thread::Builder::new().stack_size(1 << 20).spawn(run).unwrap().join().unwrap();
+}
+
+/// Page text as PDFium reads it, which must agree with what the editor believes.
+fn text_of(bytes: &[u8], page: usize) -> String {
+    let w = show(bytes.to_vec());
+    text(&w, page).chars.iter().map(|c| c.ch).collect()
+}
+
+fn squeeze(s: &str) -> String {
+    s.chars().filter(|c| !c.is_whitespace() && !c.is_control()).collect()
+}
+
+/// Tries text changes on the PDF files of the folder in `PDF_SAMPLES` and prints what is
+/// found: `cargo test -p pdf-render -- --ignored --nocapture samples`.
+#[test]
+#[ignore = "needs a folder of sample files"]
+fn samples_can_be_changed() {
+    load_library();
+    let folder = PathBuf::from(std::env::var("PDF_SAMPLES").expect("PDF_SAMPLES is set"));
+    let started = Instant::now();
+    for entry in std::fs::read_dir(folder).unwrap().flatten().filter(|e| e.path().extension().is_some_and(|x| x == "pdf")) {
+        println!("\n=== {}", entry.file_name().to_string_lossy());
+        let Ok(n) = normalize(std::fs::read(entry.path()).unwrap(), None) else { continue };
+        let Ok(ed) = Editor::open(&n.bytes) else { continue };
+        for page in 0..ed.page_count().min(3) {
+            let at = Instant::now();
+            let lines = ed.text_lines(page).unwrap();
+            let time = at.elapsed();
+            let before = squeeze(&text_of(&n.bytes, page));
+            let unknown = lines.iter().filter(|l| !before.contains(&squeeze(&l.text))).count();
+            println!("page {}: {} lines in {time:?}, {unknown} not as PDFium reads them", page + 1, lines.len());
+            for (i, l) in lines.iter().enumerate().take(40) {
+                if let Some(p) = l.problem {
+                    println!("  - {:?}: {p}", l.text);
+                    continue;
+                }
+                // Something in the middle, and more at the end.
+                let mut chars: Vec<char> = l.text.chars().collect();
+                let half = chars.len() / 2;
+                chars[half] = 'Q';
+                let new = chars.into_iter().collect::<String>() + " 7新Z";
+                let mut e = Editor::open(&n.bytes).unwrap();
+                let result = e.replace_line(page, i, &l.text, &new).map(|()| e.to_bytes().unwrap());
+                let verdict = match result {
+                    Err(e) => format!("REFUSED {e:#}"),
+                    Ok(bytes) => {
+                        let now = squeeze(&text_of(&bytes, page));
+                        let letters = |parts: [&str; 3]| {
+                            let mut c: Vec<char> = squeeze(&parts.concat()).chars().collect();
+                            c.sort_unstable();
+                            c
+                        };
+                        // Text that now runs into its neighbour is read in mixed order.
+                        let again = Editor::open(&bytes).unwrap().text_lines(page).unwrap();
+                        if !again.iter().any(|l| l.text.contains(&new)) {
+                            println!("  READ BACK DIFFERENTLY: {new:?}");
+                        }
+                        match (now.contains(&squeeze(&new)), letters([&now, &l.text, ""]) == letters([&before, &new, ""])) {
+                            (true, true) => "ok".into(),
+                            (false, true) => "ok, but overlaps".into(),
+                            (_, false) => "WRONG".to_owned(),
+                        }
+                    }
+                };
+                println!("  {verdict}: {:?} {:.1}pt {:?}", l.text, l.size, l.color);
+            }
+            if started.elapsed() > Duration::from_secs(50) {
+                println!("stopped: time is up");
+                return;
+            }
+        }
+    }
 }

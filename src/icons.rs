@@ -4,7 +4,7 @@ use eframe::egui::{self, Color32, Painter, Pos2, Rect, Response, Sense, Shape, S
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Icon {
-    Select, Hand, Highlight, Underline, Strike, Note, Text, Draw, Rectangle, Ellipse, Line, Arrow, Image, Sign,
+    Select, Hand, Highlight, Underline, Strike, Note, EditText, Text, Draw, Rectangle, Ellipse, Line, Arrow, Image, Sign,
     Undo, Redo, ZoomIn, ZoomOut, FitWidth, FitPage, Prev, Next,
     Pages, Bookmarks, Comments, Search,
     RotateLeft, RotateRight, Delete, AddPage, InsertFile, Extract, Close, Edit, Print,
@@ -62,6 +62,13 @@ pub fn paint(p: &Painter, rect: Rect, icon: Icon, color: Color32) {
             line(&[(3.0, 4.0), (17.0, 4.0), (17.0, 13.5), (10.0, 13.5), (6.5, 17.0), (6.5, 13.5), (3.0, 13.5), (3.0, 4.0)]);
             line(&[(6.0, 7.3), (14.0, 7.3)]);
             line(&[(6.0, 10.2), (11.5, 10.2)]);
+        }
+        Icon::EditText => {
+            line(&[(3.0, 14.5), (6.5, 5.0), (10.0, 14.5)]);
+            line(&[(4.3, 11.2), (8.7, 11.2)]);
+            line(&[(12.2, 3.0), (14.2, 4.0), (16.2, 3.0)]);
+            line(&[(14.2, 4.0), (14.2, 16.0)]);
+            line(&[(12.2, 17.0), (14.2, 16.0), (16.2, 17.0)]);
         }
         Icon::Text => {
             line(&[(4.5, 6.5), (4.5, 4.0), (15.5, 4.0), (15.5, 6.5)]);

@@ -600,7 +600,7 @@ impl Editor {
 }
 
 /// All name tokens in a content stream (a superset of the resources it uses).
-fn collect_names(content: &[u8], names: &mut HashSet<Vec<u8>>) {
+pub(crate) fn collect_names(content: &[u8], names: &mut HashSet<Vec<u8>>) {
     let is_end = |b: u8| b.is_ascii_whitespace() || b == 0 || b"()<>[]{}/%".contains(&b);
     let hex = |b: Option<&u8>| (*b? as char).to_digit(16);
     let mut i = 0;

@@ -10,7 +10,7 @@ use eframe::egui::{
     Rect as ERect, ScrollArea, Sense, Shape, Stroke, StrokeKind, TextEdit, Ui, Vec2, pos2, vec2,
 };
 use pdf_core::{
-    AnnotInfo, AnnotKind, FieldKind, FieldValue, FormWidget, LinkTarget, MarkupKind, NewAnnot, Pt, Rect, Rgb,
+    AnnotInfo, AnnotKind, FieldKind, FieldValue, FormWidget, LinkTarget, MarkupKind, NewAnnot, Pt, Rect, Rgb, TextLine,
 };
 use pdf_render::{Area, Request, Selection, Worker};
 
@@ -461,6 +461,23 @@ fn live_previews(app: &App, d: &mut Doc, ui: &Ui, maps: &[(usize, PageMap)]) {
         }
     }
 
+    // Lines that can be changed, the one under the pointer more clearly.
+    if app.tool == Tool::EditText && d.box_edit.is_none() {
+        let pointer = ui.input(|i| i.pointer.hover_pos()).filter(|p| ui.clip_rect().contains(*p));
+        let under = pointer.and_then(|pos| page_under(maps, pos).map(|(page, m)| (page, m.to_page(pos))));
+        let hovered = under.and_then(|(page, p)| Some((page, d.line_at(page, p)?.0)));
+        for (page, m) in maps {
+            for (i, l) in d.lines(*page).iter().enumerate().filter(|(_, l)| l.problem.is_none()) {
+                let r = m.rect_to_screen(l.rect).expand(1.0);
+                if hovered == Some((*page, i)) {
+                    ui.painter().rect(r, 2.0, acc.gamma_multiply(0.12), Stroke::new(1.5, acc), StrokeKind::Outside);
+                } else if ui.is_rect_visible(r) {
+                    ui.painter().rect_stroke(r, 2.0, Stroke::new(1.0, acc.gamma_multiply(0.3)), StrokeKind::Outside);
+                }
+            }
+        }
+    }
+
     // Picture or signature following the pointer.
     if let Some(s) = current_stamp(app)
         && let Some(pos) = ui.input(|i| i.pointer.hover_pos())
@@ -536,6 +553,7 @@ fn open_annot_text(app: &mut App, d: &mut Doc, page: usize, a: &AnnotInfo) {
         d.box_edit = Some(BoxEdit {
             page,
             id: Some(a.id),
+            line: None,
             rect: a.rect,
             text: a.contents.clone(),
             original: a.contents.clone(),
@@ -576,11 +594,27 @@ fn new_box(app: &App, page: usize, size: (f32, f32), rect: Rect) -> BoxEdit {
     BoxEdit {
         page,
         id: None,
+        line: None,
         rect: Rect { x0, y0, x1: (x0 + w).min(size.0).max(x0 + 40.0), y1: y0 + rect.height().max(min_h) },
         text: String::new(),
         original: String::new(),
         size: s.size,
         color: s.color,
+        focused: false,
+    }
+}
+
+/// For changing a line of the page's own text.
+pub fn line_box(page: usize, line: usize, l: &TextLine) -> BoxEdit {
+    BoxEdit {
+        page,
+        id: None,
+        line: Some(line),
+        rect: l.rect,
+        text: l.text.clone(),
+        original: l.text.clone(),
+        size: l.size,
+        color: l.color,
         focused: false,
     }
 }
@@ -639,7 +673,7 @@ fn interact(app: &mut App, d: &mut Doc, ui: &Ui, resp: &egui::Response, maps: &[
 
     if resp.clicked() || resp.double_clicked() {
         if let Some(pos) = pointer {
-            click(app, d, maps, pos, resp.double_clicked());
+            click(app, ui.ctx(), d, maps, pos, resp.double_clicked());
         }
     } else if resp.secondary_clicked()
         && let Some(pos) = pointer
@@ -830,7 +864,10 @@ fn finish_drag(app: &mut App, d: &mut Doc, shift: bool) {
     }
 }
 
-fn click(app: &mut App, d: &mut Doc, maps: &[(usize, PageMap)], pos: Pos2, double: bool) {
+const NO_LINE: &str = "There is no text here that can be changed. If you can see text, it is part of a picture (as in a \
+    scan) or uses a special font.";
+
+fn click(app: &mut App, ctx: &egui::Context, d: &mut Doc, maps: &[(usize, PageMap)], pos: Pos2, double: bool) {
     if matches!(d.drag, Drag::Pan) || d.box_edit.is_some() {
         return;
     }
@@ -876,6 +913,17 @@ fn click(app: &mut App, d: &mut Doc, maps: &[(usize, PageMap)], pos: Pos2, doubl
                 follow(app, target);
             }
         }
+        Tool::EditText => match d.line_at(page, p) {
+            Some((i, l)) => match l.problem {
+                None => d.box_edit = Some(line_box(page, i, &l)),
+                Some(why) => app.toast(ctx, why, true),
+            },
+            // Text boxes are not part of the page, but are text all the same.
+            None => match annot_at(d, page, p, m.zoom).filter(|a| a.kind == AnnotKind::Text) {
+                Some(a) => open_annot_text(app, d, page, &a),
+                None => app.toast(ctx, NO_LINE, true),
+            },
+        },
         Tool::Text => {
             let r = Rect { x0: p.x, y0: p.y, x1: p.x, y1: p.y };
             d.box_edit = Some(new_box(app, page, d.sizes[page], r));
@@ -939,6 +987,10 @@ fn cursor(app: &App, d: &mut Doc, ui: &Ui, resp: &egui::Response, maps: &[(usize
             }
             if matches!(d.drag, Drag::Text { .. }) { CursorIcon::Text } else { icon }
         }
+        Tool::EditText => match page_under(maps, pos).and_then(|(page, m)| d.line_at(page, m.to_page(pos))) {
+            Some((_, l)) if l.problem.is_none() => CursorIcon::Text,
+            _ => CursorIcon::Default,
+        },
         t if t.markup().is_some() => CursorIcon::Text,
         Tool::Image | Tool::Sign => CursorIcon::Copy,
         _ => CursorIcon::Crosshair,
@@ -1001,21 +1053,42 @@ fn box_editor(app: &mut App, d: &mut Doc, ui: &mut Ui, maps: &[(usize, PageMap)]
             i.consume_key(Modifiers::NONE, Key::Escape) || i.consume_key(Modifiers::COMMAND, Key::Enter)
         });
     let c = color(b.color, 1.0);
-    let edit = TextEdit::multiline(&mut b.text)
+    let mut font = FontId::proportional(b.size * m.zoom);
+    let mut fill = Color32::WHITE;
+    let mut r = r;
+    let mut enter = false;
+    if b.line.is_some() {
+        // Letters here are wider than in many fonts: use the size at which the line fits.
+        let wide = |t: &str, f: &FontId| ui.painter().layout_no_wrap(t.to_owned(), f.clone(), c).size().x;
+        font.size *= (r.width() / wide(&b.original, &font).max(1.0)).clamp(0.7, 1.15);
+        let margin = 2.0 * m.zoom;
+        r = r.expand2(vec2(margin, margin / 2.0));
+        r.max.x = r.max.x.max(r.min.x + wide(&b.text, &font) + 2.0 * margin + font.size);
+        // Light text sits on something dark.
+        if b.color.iter().map(|v| u32::from(*v)).sum::<u32>() > 600 {
+            fill = Color32::from_gray(60);
+        }
+        enter = !modal_open(app) && ui.memory(|m| m.has_focus(id)) && ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter));
+    }
+    let edit = if b.line.is_some() { TextEdit::singleline(&mut b.text) } else { TextEdit::multiline(&mut b.text) }
         .id(id)
-        .font(FontId::proportional(b.size * m.zoom))
+        .font(font)
         .text_color(c)
-        .hint_text("Type here")
+        .hint_text(if b.line.is_some() { "Nothing: the line is removed" } else { "Type here" })
         .desired_width(r.width())
         .desired_rows(1)
         .margin(Vec2::splat(2.0 * m.zoom))
-        .frame(egui::Frame::new().fill(Color32::WHITE).stroke(Stroke::new(1.5, accent(false))));
+        .frame(egui::Frame::new().fill(fill).stroke(Stroke::new(1.5, accent(false))));
+    // The box is light or dark like the page, whatever the window's theme.
+    let cursor = ui.visuals().text_cursor.stroke.color;
+    ui.visuals_mut().text_cursor.stroke.color = if fill == Color32::WHITE { accent(false) } else { Color32::WHITE };
     let resp = ui.put(r, edit);
+    ui.visuals_mut().text_cursor.stroke.color = cursor;
     if !b.focused {
         resp.request_focus();
         b.focused = true;
     }
-    if done {
+    if done || enter {
         app.actions.push(Action::CommitBox);
     }
 }
