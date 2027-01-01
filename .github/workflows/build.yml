@@ -39,3 +39,24 @@ jobs:
           name: PDFViewer-mac-universal
           path: dist/mac/PDFViewer-mac-universal.zip
           if-no-files-found: error
+
+  # Publishes the apps built above when a version tag such as v0.1.0 is pushed.
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [windows, mac]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ github.ref_name }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: grep -qx "version = \"${TAG#v}\"" Cargo.toml
+      - uses: actions/download-artifact@v4
+        with:
+          path: apps
+          merge-multiple: true
+      - run: gh release create "$TAG" apps/*.zip --verify-tag --title "PDFViewer ${TAG#v}" --notes-file .github/release-notes.md

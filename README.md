@@ -3,6 +3,12 @@
 A desktop PDF viewer and editor for Windows and macOS, written in Rust. Everything runs on
 your computer; files are never uploaded.
 
+## Download
+
+Get the app for Windows or Mac from the
+[latest release](https://github.com/Heckerisbelu/pdf-viewer-rust/releases/latest), which
+also says how to start it the first time.
+
 ## What it does
 
 - **Read:** continuous scrolling, zoom, page thumbnails, bookmarks, search, and
@@ -56,7 +62,8 @@ bash scripts/build-mac.sh --universal  # Apple Silicon and Intel in one app
 
 The app is `dist/mac/PDFViewer.app`. A Mac app can only be built on a Mac. Without
 one, use GitHub: `.github/workflows/build.yml` builds both versions on every push and
-attaches them to the workflow run.
+attaches them to the workflow run. Pushing a tag such as `v0.1.0`, equal to the version in
+`Cargo.toml`, also publishes them as a release.
 
 The app is not signed with an Apple Developer ID, so macOS warns when it is opened
 on a Mac other than the one that built it. `scripts/build-mac.sh` explains the fix.
