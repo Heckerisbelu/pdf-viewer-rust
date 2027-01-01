@@ -76,7 +76,9 @@ fn scroll_view(app: &mut App, d: &mut Doc, ui: &mut Ui) {
         .auto_shrink(false)
         .scroll_source(egui::scroll_area::ScrollSource { drag: egui::scroll_area::DragScroll::OnTouch, ..Default::default() });
     if let Some(t) = target {
-        scroll = scroll.scroll_offset(d.view.clamp(t));
+        // Dragging adds to this, so it must be where the page is now, not where it was.
+        d.view.offset = d.view.clamp(t);
+        scroll = scroll.scroll_offset(d.view.offset);
     }
     let out = scroll.show_viewport(ui, |ui, _| {
         let (rect, resp) = ui.allocate_exact_size(d.view.layout.size, Sense::click_and_drag());

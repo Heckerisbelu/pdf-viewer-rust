@@ -1430,3 +1430,43 @@ fn a_line_looks_the_same_while_it_is_changed() {
     assert_eq!(r.doc().lines(0)[0].text, "New");
     r.no_errors();
 }
+
+#[test]
+fn dragging_with_the_hand_moves_the_page_with_the_pointer() {
+    let mut r = Robot::blank(4);
+    for button in [PointerButton::Primary, PointerButton::Middle] {
+        r.tool(if button == PointerButton::Primary { Tool::Hand } else { Tool::Select });
+        r.app.actions.push(Action::ZoomTo(3.0 * crate::logic::ZOOM_100));
+        r.settle();
+        r.app.actions.push(Action::GoTo(1));
+        r.settle();
+        let origin = r.size.to_pos2() - r.doc().view.viewport;
+        let mut at = origin + vec2(300.0, 300.0);
+        r.time += 1.0;
+        r.step(vec![Event::PointerMoved(at)]);
+        let press = |pos, pressed| Event::PointerButton { pos, button, pressed, modifiers: Modifiers::NONE };
+        r.step(vec![press(at, true)]);
+        // Past the distance that tells a drag from a click.
+        at += vec2(-10.0, -10.0);
+        r.step(vec![Event::PointerMoved(at)]);
+        r.step(vec![]);
+        let start = r.doc().view.offset;
+        let mut before = start;
+        let mut moved = Vec2::ZERO;
+        for i in 0..12 {
+            // Uneven steps and pauses, as by hand.
+            let step = [vec2(-9.0, -14.0), vec2(-2.0, -5.0), Vec2::ZERO][i % 3];
+            at += step;
+            moved += step;
+            r.step(if step == Vec2::ZERO { vec![] } else { vec![Event::PointerMoved(at)] });
+            let now = r.doc().view.offset;
+            assert!(now.y >= before.y && now.x >= before.x, "{button:?}: went back from {before:?} to {now:?}");
+            before = now;
+        }
+        r.step(vec![]);
+        let off = r.doc().view.offset - start + moved;
+        assert!(off.abs().max_elem() < 1.0, "{button:?}: the page is {off:?} away from the pointer");
+        r.step(vec![press(at, false)]);
+        r.settle();
+    }
+}
