@@ -3,7 +3,7 @@ members = ["crates/pdf-core", "crates/pdf-render", "crates/pdf-print"]
 
 [package]
 name = "pdf-viewer-rust"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 description = "A desktop PDF viewer and editor"
 

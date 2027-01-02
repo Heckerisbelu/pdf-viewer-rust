@@ -1,3 +1,5 @@
+**New in 0.1.1:** the page no longer shudders when it is dragged with the hand tool.
+
 **Windows (10 or 11):** download `PDFViewer-windows-x64.zip`, right-click it, choose
 *Extract All*, then start `PDFViewer.exe`. Keep the files of the folder together. The app
 is not signed, so Windows may warn: choose *More info*, then *Run anyway*.
